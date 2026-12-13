@@ -108,6 +108,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         run: |
+          set +e
           id; getcap /usr/bin/dumpcap || true; dumpcap --version | head -1
           dumpcap -D -M
           python3 -B tests/probe/fifo_probe.py "$(mktemp -d)"
