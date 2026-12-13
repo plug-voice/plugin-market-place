@@ -545,7 +545,10 @@ class CommonTest(unittest.TestCase):
                 found.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 found.add(node.module)
-        allowed = {"argparse", "json", "os", "re", "shutil", "subprocess", "sys", "traceback"}
+        # 0.3.0 で、ctypes、datetime、signal、time を足した（設計書の 3.1）。
+        # import に書いた名前そのものと比べる。ctypes.wintypes のような書き方は、この並びにないので、断る
+        allowed = {"argparse", "ctypes", "datetime", "json", "os", "re", "shutil", "signal", "subprocess", "sys", "time",
+                   "traceback"}
         self.assertEqual(found - allowed, set())
 
     def test_copied_skill_runs_with_uv_and_creates_nothing(self):
