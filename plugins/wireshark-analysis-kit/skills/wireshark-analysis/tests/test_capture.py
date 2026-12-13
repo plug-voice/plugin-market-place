@@ -418,9 +418,12 @@ def write_state(folder, state, log=""):
     write_file(os.path.join(folder, CAPTURE_FOLDER), LOG_NAME, log.encode("utf-8"))
 
 
-def make_state(file, pid, identity=0, stop_after=30):
-    """テストが置く記録（設計書の 3.10 の項目がそろったもの。result は null）を返す。"""
-    at = datetime.datetime.now().astimezone().replace(microsecond=0)
+def make_state(file, pid, identity=0, stop_after=30, ago=0):
+    """テストが置く記録（設計書の 3.10 の項目がそろったもの。result は null）を返す。
+
+    ago を渡すと、取り始めた時刻（started_at と started）を、いまより ago 秒前にする。
+    """
+    at = datetime.datetime.now().astimezone().replace(microsecond=0) - datetime.timedelta(seconds=ago)
     return {"pid": pid, "identity": identity, "file": file, "interface": "lo", "capture_filter": None,
             "started_at": at.isoformat(timespec="seconds"), "started": at.timestamp(), "duration": stop_after,
             "stop_after_seconds": stop_after, "size_limit_kb": 100000, "dumpcap": shutil.which("dumpcap") or DUMPCAP_NAME,
@@ -1273,6 +1276,26 @@ class TakeCaptureTest(CaptureBase):
                     result = success(run_main(operation, cwd=folder))
                     self.assertIs(result["capturing"], False)
                     self.assert_left_running(sleeper, "止める指示が送られました")
+            # start も、この記録を「取っている」としない。F24 で断らずに、先へ進む（設計書の 6章の「取っている」、4.6 の 2）。
+            # 取る呼び出しは断る（no_capture）ので、F27 になる。前のキャプチャの結果は、start が、取り始める前に記録に入れる。
+            # 取り始めに失敗したので、記録は、新しいキャプチャのものに書き換わらない（設計書の 3.10、4.6）
+            with self.subTest(operation="start"):
+                folder = self.folder("closed-start")
+                os.makedirs(os.path.join(folder, CAPTURE_FOLDER))
+                capture = write_file(os.path.join(folder, CAPTURE_FOLDER), "capture-closed.pcapng",
+                                     EMPTY_PCAPNG + epb(frame(1)) + epb(frame(2)))
+                write_state(folder, make_state(capture, sleeper.pid), log=closed_log(capture))
+                popen = self.no_capture()
+                with self.seam("list_interfaces", interfaces_returning(LO)), popen:
+                    got = run_main("start", "--interface", "lo", "--duration", "30", cwd=folder)
+                failure("F27", got)
+                self.assertTrue(popen.calls, "取り始めようとしていません（F24 で断ったときと同じです）")
+                state = read_state(folder)
+                self.assertEqual(state["file"], capture)
+                self.assertIsInstance(state["result"], dict, "前のキャプチャの結果が、記録に入っていません")
+                # 止める指示を送っておらず、長さも大きさも上限に届いていないので、reason は other（設計書の 4.7 の表）
+                self.assertEqual((state["result"]["reason"], state["result"]["packets"]), ("other", 2))
+                self.assert_left_running(sleeper, "止める指示が送られました")
 
     def capture_and_stop(self, packets):
         """パイプで取り始め、packets 個を書いて、20 ミリ秒以上待ってから stop。(start の結果, stop の結果, かかった秒) を返す。"""
@@ -1304,6 +1327,34 @@ class TakeCaptureTest(CaptureBase):
         self.assertEqual(listing(os.path.join(self.work, CAPTURE_FOLDER)),
                          sorted([os.path.basename(start["file"]), STATE_NAME, LOG_NAME]))
         self.assertEqual(snapshot(SKILL), skill_before)
+        # 0.5 秒待つ間に、自分で止まったときは、止める指示を送らない。stop_sent は false のままで、理由は、表の
+        # 上限の行で決まる（設計書の 4.7 の 3 の 1〜2 と、その表）。記録の pid は、dumpcap でないプロセスにする。
+        # 止める指示が届けば、このプロセスが終わるので分かる。capture_is_running は、1回目（取っているかを見たとき）だけ
+        # True を返す。2回目からは、ログに最後の数の行を書いてから、False を返す（長さが過ぎて、自分で止まったとき）
+        sleeper = self.sleeper()
+        folder = self.folder("stopped-during-grace")
+        os.makedirs(os.path.join(folder, CAPTURE_FOLDER))
+        capture = write_file(os.path.join(folder, CAPTURE_FOLDER), "capture-grace.pcapng", EMPTY_PCAPNG + epb(frame(1)))
+        log = os.path.join(folder, CAPTURE_FOLDER, LOG_NAME)
+        # 取り始めたのは 30 秒前（--duration 30）。止まったときのログの更新時刻は、started + 30 − 2 秒より後になる
+        write_state(folder, make_state(capture, sleeper.pid, stop_after=30, ago=30),
+                    log="Capturing on 'lo'\nFile: " + capture + "\n")
+        calls = []
+
+        def running(state):
+            calls.append(state.get("pid"))
+            if len(calls) == 1:
+                return True
+            if len(calls) == 2:
+                write_file(os.path.dirname(log), LOG_NAME, closed_log(capture, 1).encode("utf-8"))
+            return False
+
+        with self.seam("capture_is_running", running):
+            result = success(run_main("stop", cwd=folder))
+        self.assertGreaterEqual(len(calls), 2, "0.5 秒待った後に、まだ取っているかを確かめていません")
+        self.assertEqual((result["capturing"], result["reason"], result["packets"]), (False, "duration", 1))
+        self.assertIs(read_state(folder)["stop_sent"], False)
+        self.assert_left_running(sleeper, "0.5 秒待つ間に止まったのに、止める指示が送られました")
 
     def test_stop_twice_returns_the_same_result(self):
         """REQ-908：止めた後に、もう一度 stop を動かしても、誤りにせず、同じ結果を返す。"""
@@ -1351,6 +1402,16 @@ class TakeCaptureTest(CaptureBase):
             ("途中で並びが変わる", shb() + idb() + epb(f[0]) + spb(f[1]) + shb(True) + idb(True) + opb(f[2], True)
              + epb(f[3], True) + epb(f[4], True), 5, False),
             ("最後が切れている", shb() + idb() + epb(f[0]) + spb(f[1]) + epb(f[2])[:-10], 2, True),
+            # 切れているとする、ほかの決まり（設計書の 4.7 の「パケットの数え方」）。packets は、そこまでに数えた数。
+            # 残りが 12 バイトより短い
+            ("終わりに 1 バイト", shb() + idb() + epb(f[0]) + bytes(1), 1, True),
+            ("終わりに 11 バイト", shb() + idb() + epb(f[0]) + bytes(11), 1, True),
+            # 長さが 12 より小さい（8）。残りは 16 バイトあるので、残りの短さでは決まらない
+            ("長さが 8", shb() + idb() + epb(f[0]) + struct.pack("<II", 6, 8) + bytes(8), 1, True),
+            # 長さが 4 の倍数でない（30）。残りは 36 バイトあり、長さは残りより長くない
+            ("長さが 30", shb() + idb() + epb(f[0]) + struct.pack("<II", 6, 30) + bytes(28), 1, True),
+            # 最初のブロックが、見出しのブロックでない
+            ("最初が拡張パケット", epb(f[0]) + epb(f[1]), 0, True),
         ]
         for name, data, packets, cut in cases:
             with self.subTest(file=name):
@@ -1435,6 +1496,26 @@ class TakeCaptureTest(CaptureBase):
         self.assertEqual(result["reason"], "size_limit")
         self.assertGreaterEqual(os.path.getsize(start["file"]), 50000)
         self.assert_same_result(success(run_main("stop", cwd=self.work)), result)
+        # 理由の表は、上から順に見る（設計書の 4.7）。テストが書いた記録で確かめる（設計書の 9.1）。
+        # ファイルは size_limit_kb（1）× 1,000 バイト以上で、ログの更新時刻も started + stop_after_seconds − 2 秒より後
+        # （大きさの行と、長さの行の、両方に当たる）。最後の数の行があれば size_limit、なければ other、
+        # 止める指示を送っていれば（stop_sent が true）stop である。記録の pid は、dumpcap でないプロセスにする
+        sleeper = self.sleeper()
+        for name, stop_sent, log_has_last_line, reason in (("大きさと長さ", False, True, "size_limit"),
+                                                           ("最後の数の行がない", False, False, "other"),
+                                                           ("止める指示を送った", True, True, "stop")):
+            with self.subTest(case=name):
+                folder = self.folder("limits-%d" % len(self.folders))
+                os.makedirs(os.path.join(folder, CAPTURE_FOLDER))
+                capture = write_file(os.path.join(folder, CAPTURE_FOLDER), "capture-limits.pcapng",
+                                     EMPTY_PCAPNG + epb(frame(1, 1300)))
+                self.assertGreaterEqual(os.path.getsize(capture), 1000)
+                state = dict(make_state(capture, sleeper.pid, stop_after=30, ago=30), size_limit_kb=1,
+                             stop_sent=stop_sent)
+                log = closed_log(capture, 1) if log_has_last_line else "Capturing on 'lo'\nFile: " + capture + "\n"
+                write_state(folder, state, log=log)
+                result = success(run_main("status", cwd=folder))
+                self.assertEqual((result["capturing"], result["reason"], result["packets"]), (False, reason, 1))
 
     def test_early_end_is_reported_as_other(self):
         """REQ-908：止める指示より前に、ほかの理由で止まったときは、成功で、reason は other。dumpcap のメッセージを添える。"""
@@ -1517,6 +1598,29 @@ class TakeCaptureTest(CaptureBase):
         writer.settle()
         success(run_main("stop", cwd=self.work))
         success(run_main("overview", start["file"], cwd=self.work))
+        # 記録の file が、渡した場所と違う書き方でも、同じファイルなら F25 である。記録の側も、os.path.realpath で
+        # たどってから比べる（設計書の 3.10 の 3。Windows の一時フォルダの短い名前のように、書き方は違うことがある）。
+        # 書き方は、.. を含む場所（どの OS でも）と、シンボリックリンクのフォルダを通した場所（Linux）にする。
+        # 記録は、テストが書く（設計書の 9.1）。capture_is_running は、True を返すものに差し替える
+        alias = self.folder("alias")
+        captures = os.path.join(alias, CAPTURE_FOLDER)
+        os.makedirs(captures)
+        target = shutil.copy(NORMAL, os.path.join(captures, "capture-alias.pcapng"))
+        spellings = [os.path.join(alias, CAPTURE_FOLDER, os.pardir, CAPTURE_FOLDER, "capture-alias.pcapng")]
+        if not IS_WINDOWS:
+            linked = os.path.join(self.tmp, "linked-folder")
+            os.symlink(captures, linked)
+            spellings.append(os.path.join(linked, "capture-alias.pcapng"))
+        sleeper = self.sleeper()  # 記録の pid は、dumpcap でないプロセスにする
+        with self.seam("capture_is_running", lambda state: True):
+            for spelling in spellings:
+                write_state(alias, make_state(spelling, sleeper.pid), log="")
+                for args in analyses(target):
+                    with self.subTest(record=spelling, args=args):
+                        runs = RunSpy()
+                        with runs:
+                            failure("F25", run_main(*args, cwd=alias))
+                        self.assertEqual(runs.calls, [])
 
     def test_capture_filter_is_passed(self):
         """REQ-913：取る条件は、-f のすぐ後ろに、そのまま dumpcap に渡す。書かないときと空のときは、渡さない。"""
@@ -1679,6 +1783,9 @@ class TakeCaptureTest(CaptureBase):
         self.assertFalse(running(dict(state, pid=probe.pid)))
         self.assertFalse(running(dict(state, pid=self.sleeper().pid)))  # dumpcap でないプロセス
         self.assertFalse(running(dict(state, identity=state["identity"] + 1)))  # identity が違う
+        # identity が 0。動いているプロセスの、起動した時刻（Linux の 22 番目の値。Windows の FILETIME）は 0 にならない。
+        # 違う値を読むと（たとえば、いつも 0 になる、21 番目の値）、記録も確かめも 0 になって、True になる（設計書の 3.10）
+        self.assertFalse(running(dict(state, identity=0)))
         self.assertFalse(running(dict(state, identity=str(state["identity"]))))  # 文字列の identity は、誤りにしない
         if not IS_WINDOWS:  # Windows では、file を確かめない（設計書の 6章）
             self.assertFalse(running(dict(state, file=os.path.join(self.work, CAPTURE_FOLDER, "other.pcapng"))))

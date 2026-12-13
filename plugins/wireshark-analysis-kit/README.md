@@ -16,7 +16,7 @@ copilot plugin install wireshark-analysis-kit@plugin-market-place
 キャプチャを取るには、次のものも必要です。プラグインは、これらを入れたり、変えたりしません。
 
 - Windows：Npcap。Wireshark のインストーラーで、選んで入れられます。
-- Linux：取る権限。Ubuntu や Debian では、`sudo dpkg-reconfigure wireshark-common` で管理者でないユーザーも取れるようにして、wireshark のグループに入ります。ほかの Linux では、dumpcap の権限（`cap_net_raw` と `cap_net_admin`）を確かめてください。
+- Linux：取る権限。Ubuntu や Debian では、`sudo dpkg-reconfigure wireshark-common` で管理者でないユーザーも取れるようにして、wireshark のグループに入り（例：`sudo usermod -aG wireshark $USER`）、ログインし直します。ほかの Linux では、dumpcap の権限（`cap_net_raw` と `cap_net_admin`）を確かめてください。
 
 ## 使い方
 

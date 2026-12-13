@@ -549,6 +549,7 @@ class RegressionTest(unittest.TestCase):
             ["--columns", "tcp.stream", "tcp.len"],
             ["--columns", "http.response_in", "tcp.stream", "http.request.method", "--limit", "3"],
             ["--columns", "frame.len", "tcp.len", "tcp.len", "_ws.col.Info"],
+            ["--columns", "_ws.col.Source", "_ws.col.Protocol"],  # _ws.col. で始まる名前は、足さない（設計書の 4.3）
             ["--columns", "tcp.stream,tcp.len"], ["--columns", "nosuch.field"], ["--columns", "mqtt.clientid"] + MQTT,
             ["--columns", "udp.payload"], ["--columns", "syslog.msg"], ["--columns", "tcp.seq"],
             ["--columns", "toyp.seq", "toyp.temp", "--lua", jp_lua, "--lua", empty_lua],
@@ -1070,6 +1071,9 @@ class RegressionTest(unittest.TestCase):
 
         いまのスクリプトを読み込み、subprocess.run を、本物を呼んで引数を記録するものに差し替える（設計書の 9.4）。
         (1)、(2) と、壊れた記録（{）のそれぞれで、overview、list、detail を動かす。引数は、記録がないときと同じで、dumpcap は呼ばれない。
+        JSON として読めて、値が誤っている記録（file に NUL の文字、対になっていないサロゲート、file が数、pid が真偽値、
+        identity が文字列）でも、同じである。壊れた記録と、値が誤っている記録では、結果が 0.2.0 の写しと同じであることも確かめる
+        （調べる操作は、記録の誤りを無視する。設計書の 3.10）。
         空の作業フォルダで動かした check と、ほかの3つの操作の後も、作業フォルダは空のままである。
         find_dumpcap を、None を返すものに差し替えても、4つの操作の結果は変わらない。
         """
@@ -1101,9 +1105,9 @@ class RegressionTest(unittest.TestCase):
                 code, out, err = run_in_process(wa, args, cwd)
             return runs, popens, out
 
-        # 記録がないとき
-        baseline = {tuple(args): calls_of(args, work)[0] for args in operations}
-        for args, runs in baseline.items():
+        # 記録がないとき（subprocess.run の呼び出しと、標準出力）
+        baseline = {tuple(args): calls_of(args, work) for args in operations}
+        for args, (runs, popens, out) in baseline.items():
             self.assertEqual([cmd[1:] for cmd in runs][:1], [["--version"]], args)
             self.assertEqual(len(runs), 2, args)
 
@@ -1113,22 +1117,46 @@ class RegressionTest(unittest.TestCase):
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(sleeper.wait, 30)
         self.addCleanup(sleeper.kill)
-        for mode, pid in (("(1) 終わったプロセス", finished.pid), ("(2) 動いている、dumpcap でないプロセス", sleeper.pid),
-                          ("壊れた記録", None)):
+
+        def broken():
+            write_file(folder, STATE_NAME, b"{")
+            write_file(folder, LOG_NAME, b"")
+
+        def bad_values(**changes):
+            """JSON のオブジェクトとして読めて、項目もそろっているが、値が誤っている記録を置く。
+            記録の file を使う確かめ（設計書の 3.10 の 3。os.path.realpath など）で、ValueError や TypeError になる値である。
+            調べる操作は、記録の誤りを無視して、0.2.0 と同じに動く（設計書の 3.10 の 2 と、その表）。
+            """
+            state = write_state(folder, capture, finished.pid, 0, dumpcap)
+            state.update(changes)
+            write_file(folder, STATE_NAME, json.dumps(state, ensure_ascii=True).encode("ascii"))
+
+        # (名前, 記録を置く関数, 0.2.0 の写しとも比べるか)。(1) と (2) は、test_state_file_does_not_change_results で比べる
+        modes = (("(1) 終わったプロセス", lambda: write_state(folder, capture, finished.pid, 0, dumpcap), False),
+                 ("(2) 動いている、dumpcap でないプロセス", lambda: write_state(folder, capture, sleeper.pid, 0, dumpcap),
+                  False),
+                 ("壊れた記録", broken, True),
+                 ("file に NUL の文字", lambda: bad_values(file=capture + "\u0000x"), True),
+                 ("file に、対になっていないサロゲート", lambda: bad_values(file=capture + "\ud800"), True),
+                 ("file が数", lambda: bad_values(file=123), True),
+                 ("pid が真偽値", lambda: bad_values(pid=True), True),
+                 ("identity が文字列", lambda: bad_values(identity="x"), True))
+        for mode, place, against_frozen in modes:
             with self.subTest(mode):
-                if pid is None:
-                    write_file(folder, STATE_NAME, b"{")
-                    write_file(folder, LOG_NAME, b"")
-                else:
-                    write_state(folder, capture, pid, 0, dumpcap)
+                place()
                 before = snapshot(work)
                 for args in operations:
                     runs, popens, out = calls_of(args, work)
                     # 呼ばれたのは、tshark --version と、キャプチャを読む tshark の2回だけで、引数は、記録がないときと同じ
-                    self.assertEqual(runs, baseline[tuple(args)], args)
+                    self.assertEqual(runs, baseline[tuple(args)][0], args)
                     # dumpcap は呼ばれない。subprocess.Popen で動いたのも、tshark だけである
                     for cmd in popens:
                         self.assertEqual(cmd[0], tshark, (args, cmd))
+                    # 結果も、記録がないときと同じ
+                    self.assertEqual(out, baseline[tuple(args)][2], args)
+                    if against_frozen:  # 別のプロセスで、0.2.0 の写しと、いまのスクリプトを、続けて動かして比べる
+                        differing = compare(run_script(FROZEN, args, work), run_script(SCRIPT, args, work))
+                        self.assertEqual(differing, [], args)
                 self.assertEqual(snapshot(work), before, "記録かログか、作業フォルダの中身が、書き換わりました")
 
         # 空の作業フォルダで、check と、ほかの3つの操作を動かす。作業フォルダは空のままで、wireshark-captures/ もできない

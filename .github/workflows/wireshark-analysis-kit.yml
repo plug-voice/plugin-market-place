@@ -59,7 +59,8 @@ jobs:
         run: python skills/wireshark-analysis/scripts/wireshark_analysis.py check
       # テストの結果を読むときに要る版を、記録に残す（tshark と、その中の Lua。Python、uv、シェル。dumpcap と、取る口の一覧）。
       # 合否には関わらない。Windows では、ユーザーが管理者の権限を持つかと、PATH に tshark があるかも、記録に残す
-      # （実測の記録の M23）。Npcap のフォルダがあるかも、記録に残す。Npcap がないと、dumpcap -D は終了コード 2 で終わる（M29）
+      # （実測の記録の M23）。Npcap のフォルダがあるかも、記録に残す。Npcap がないと、dumpcap -D は終了コード 2 で終わる（M29）。
+      # その終了コードは、文にして記録に残し、手順は 0 で終える（いつも失敗に見える手順にしない。設計書の 9.6）
       - name: 版を記録に残す（Linux）
         if: runner.os == 'Linux'
         continue-on-error: true
@@ -87,6 +88,8 @@ jobs:
           "Npcap folder: " + (Test-Path "$env:SystemRoot\System32\Npcap")
           & "$env:ProgramFiles\Wireshark\dumpcap.exe" --version
           & "$env:ProgramFiles\Wireshark\dumpcap.exe" -D
+          "dumpcap -D exit code: $LASTEXITCODE"
+          exit 0
       - name: スキルのテスト
         working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
         run: python -m unittest discover -s tests -v

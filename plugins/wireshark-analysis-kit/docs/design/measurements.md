@@ -2498,6 +2498,47 @@ RUNNING  detail exit=0 {"ok": true, "returned": 1, "not_found": [], "message": "
 
 - 隠れるのは、使い方の文と、操作の名前の並びと、操作を足したことだけだった。ほかの3つは、見つかった。
 
+## M31 0.3.0 のレビューで確かめたこと（記録の中の場所、ログ、止める指示を送る小さな Python）
+
+2026-12-13 に、0.3.0 のレビューの指摘（設計書の 3.10、4.7）の前提を、この PC（Linux、Python 3.13.18）で確かめた。キャプチャは取っていない。dumpcap も動かしていない。スクリプトは、コミット `845a00e` のものの写しを、一時フォルダに置いて動かした。作ったファイルは、どれも一時フォルダの中である。
+
+### 1. `-c` で動かした Python の `sys.path`
+
+- フォルダに、`print` だけを書いた `ctypes.py` を置き、そのフォルダで `python3 -c "import sys, ctypes; …"` を動かした。`sys.path[0]` は `''`（今いるフォルダ）で、置いた `ctypes.py` が読み込まれた。
+- `-I` を付けると、`sys.path[0]` は `/usr/local/lib/python313.zip` で、読み込まれた `ctypes` は、標準ライブラリのもの（`/usr/local/lib/python3.13/ctypes/__init__.py`）だった。
+- Windows の Python も、`-c` では、今いるフォルダを `sys.path` の先頭に入れる（Python の文書）。Windows では、動かしていない。
+
+### 2. 名前付きパイプ（FIFO）を、読むために開く
+
+- `open(FIFO, "rb")` は、書き手がいないと、3 秒たっても返らなかった（止めた）。
+- `os.path.isfile(FIFO)` は `False` だった。
+- `os.open(FIFO, os.O_RDONLY | os.O_NONBLOCK)` は、すぐに返った。読むと、`b''` だった。
+- `845a00e` のスクリプトを、次の形で、`timeout 6` を付けて動かした。記録は、項目がそろったもので、`result` は `null`、`pid` は、ないプロセスの番号（999999）にした。どれも、時間切れ（終了コード 124）になり、何も出力しなかった。
+  - 作業フォルダの記録の `file` を、作業フォルダの外の FIFO の場所にして、`status` と `stop`。
+  - 作業フォルダの `.capture.log` を FIFO にして、`status`。
+  - 作業フォルダの `.capture.json` を FIFO にして、`status`。同じフォルダに置いた、パケットのない pcap の `overview` も、時間切れになった。FIFO のないフォルダに置いた、同じ pcap の `overview` は、成功した。
+
+### 3. Windows の `os.path.realpath`
+
+- Python 3.13 の `ntpath` のソースでは、Windows の `realpath` は、`_getfinalpathname(path)` を呼ぶ（ほかの OS の `ntpath.realpath` は、`abspath` と同じである）。`_getfinalpathname` は、場所を開いて（`CreateFileW`）、最後の場所を確かめる（CPython のソース）。だから、`\\ホスト\共有\…` の形の場所を渡すと、そのホストにつなぎにいく見込みである。Windows では、動かしていない。
+
+### 4. シンボリックリンクを、書くために開く
+
+作業フォルダの外のファイル（中身は `precious`）へのシンボリックリンクを、次の3つの形で開いた。
+
+| 開き方 | 結果 | 外のファイル |
+| --- | --- | --- |
+| `open(リンク, "wb")` | 開けた | 空になった |
+| `os.open` に、`O_WRONLY`、`O_CREAT`、`O_TRUNC`、`O_NOFOLLOW` を合わせて渡す | `OSError`（`ELOOP`） | `precious` のまま |
+| `os.open` に、`O_WRONLY`、`O_CREAT`、`O_EXCL` を合わせて渡す | `FileExistsError`（`EEXIST`） | `precious` のまま |
+
+- `os.remove(リンク)` は、リンクだけを消した。外のファイルは残った。
+- レビューでは、`wireshark-captures/.capture.log` を、作業フォルダの外のファイルへのシンボリックリンクにして、パイプから取った（同じプロセスの中で、`list_interfaces` を差し替えた）。`start` で、外のファイルは空になり、dumpcap の `Capturing on …` と `File: …` の行が書かれた。`stop` の後には、最後の数の行も書かれた（レビューの記録である。この節の確かめでは、取っていない）。
+
+### 片付け
+
+- 一時フォルダの中のものは、確かめた後に消した。止めたのは、自分で動かした Python と、`timeout` で止めたスクリプトだけである。残ったプロセスは、なかった。
+
 ## まだ確かめていないこと（計測の計画）
 
 次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 16章「まだ確かめていないこと」が指す「計測の計画」は、この節である。確かめたら、この文書に節を足す。
@@ -2529,7 +2570,9 @@ CI の最初の実行（M20）で確かめたことは、この表から外し�
 | Windows で、ループバックの口（`\Device\NPF_Loopback`）で、自分で送った通信を取れるか（REQ-920）。止める直前に届いたパケットが落ちないか（Linux では、最後の 250 ミリ秒ほどが落ちた。M28。待つ時間 0.5 秒で足りるか） | 上と同じ機会に | `LoopbackCaptureTest` を、手で動かす。CI の Windows では、Npcap がないので、F20 になることだけを確かめる（設計書の 9.6） |
 | 2つの CLI（Claude Code と GitHub Copilot CLI）の、Windows と Linux で、取り始めた後に dumpcap が残るか（コマンドの終わり、返事の終わり、次のコマンド、CLI を閉じたとき）。後から止められるか（仕様書の 16章）。Claude Code のクラウドの Linux では、1つの返事の中で、コマンドをまたいで残り、止められた（M28） | 0.3.0 を出す前。利用者の PC で、手で | 「取り始めて」→ 別の質問 →「止めて」、「10秒取って」、「取り始めて」→ CLI を閉じる → 開き直して「止めて」を動かし、`Get-Process dumpcap` か `pgrep -a dumpcap` で確かめる |
 | 長さを伝えて頼んだときに、AI が `status --wait`（1回 60 秒まで）を繰り返して待ち、止まったら概観を伝えるか。GitHub Copilot CLI が、1つのコマンドを 60 秒より前に止めないか | 上と同じ機会に | 「30秒取って」と頼み、その後は話しかけずに見る |
-| GitHub Copilot CLI で、コマンドを動かすフォルダが、AI の `cd` で変わるか（`start`、`stop`、`status` を、同じフォルダで動かせるか） | 上と同じ機会に | 取り始めた後に、別のフォルダのことを頼み、その後に「止めて」と頼む |
+| GitHub Copilot CLI で、コマンドを動かすフォルダが、AI の `cd` で変わるか（`start`、`stop`、`status` を、同じフォルダで動かせるか）。Claude Code と GitHub Copilot CLI で、取っている間に別のことを頼まれたとき、AI が `cd` を使わないか。使ったときに、`stop` の F26 から、`file` のフォルダに戻って止めるか（SKILL.md の「失敗したときにすること」の F26 の行。設計書の 7.1） | 上と同じ機会に | 取り始めた後に、別のフォルダのことを頼み、その後に「止めて」と頼む |
+| Windows で、AI が、`interfaces` の `name`（`\Device\NPF_{…}`）を、`\` が1つの形で `--interface` に書くか。JSON の `\\` のまま書かないか（設計書の 7.1） | 上と同じ機会に（AI を動かす試験と一緒に） | 「キャプチャを取り始めて」と頼み、口を選んで、AI が動かした `start` の引数を見る |
+| Windows で、管理者として動かした dumpcap を、管理者でない `stop` から止めようとしたとき、`OpenProcess`（`PROCESS_TERMINATE` 付き）が誤りの番号 5 で失敗し、`stop` が F16 になって、記録の `result` を書かないか（設計書の 4.7。M29 の 5 は、文書から決めたもの） | 0.3.0 を出す前。Npcap を入れた Windows の PC で、手で | 管理者の PowerShell で、ループバックの口で `start`。管理者でない PowerShell で、同じ作業フォルダで `stop` と `status` を動かす。`stop` が F16 で、`status` の `capturing` が `true` のままかを見る。終わったら、管理者の PowerShell で `stop` を動かす |
 | Windows で、取る条件の誤り（REQ-914）を、dumpcap が断るか。パイプでは、取る条件は無視される（M28） | Npcap を入れた Windows の PC で、手で | `--capture-filter 'udp prt 53'` で `start` を動かす |
 | Windows で、口が多い PC（Hyper-V、VPN、WSL）の一覧が、8,000 文字に収まるか | 上と同じ機会に | `interfaces` の結果の大きさと `omitted` を見る |
 | Windows の Npcap で、`rpcap://` の名前が、一覧に出るか（出ると、ほかの機器の口を選べることになる）。Ubuntu の libpcap は、受け付けなかった（M28） | 上と同じ機会に | `interfaces` の結果に、`rpcap://` で始まる名前がないかを見る |

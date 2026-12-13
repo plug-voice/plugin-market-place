@@ -25,7 +25,12 @@ uv run --no-project --no-config で動かす。使うのは、Python の標準�
 """
 
 import argparse
-import ctypes
+try:
+    # ctypes は、Windows でだけ使う（設計書の 3.1）。_ctypes のない Python（libffi なしで作ったもの）もある。
+    # 読めなくても止めない。Linux の操作と、調べる操作は、0.2.0 と同じく、ctypes なしで動く
+    import ctypes
+except ImportError:
+    ctypes = None
 import datetime
 import json
 import os
@@ -71,6 +76,8 @@ PAIRS_MAX = 10         # 概観で返す、通信相手の組の数（REQ-201）
 CAPTURE_FOLDER = "wireshark-captures"  # 作業フォルダの中の、キャプチャと記録とログを置くフォルダ（REQ-915）
 STATE_NAME = ".capture.json"           # いちばん新しいキャプチャの記録（dumpcap のプロセスの番号など）
 LOG_NAME = ".capture.log"              # いちばん新しいキャプチャの、dumpcap の標準エラー出力
+STATE_BYTES = 1000000        # 記録を読む大きさの上限（バイト）。スクリプトが書く記録は、この 100 分の 1 にも届かない
+LOG_BYTES = 1000000          # ログを読む大きさの上限（バイト）。超えたら、最後の分だけを読む（最後の数の行は、終わりにある）
 CAPTURE_TIME_LIMIT = 600     # 取る時間の上限の秒数。--duration の上限でもある（REQ-907）
 CAPTURE_SIZE_LIMIT_KB = 100000  # キャプチャのファイルの大きさの上限。dumpcap の 1 kB は 1,000 バイトである（REQ-907）
 READY_TIME_LIMIT = 10        # dumpcap が取り始めるのを待つ秒数
@@ -591,11 +598,35 @@ def capture_folder():
     return os.path.join(os.getcwd(), CAPTURE_FOLDER)
 
 
+def open_regular(path):
+    """path が、ふつうのファイル（シンボリックリンクなら、その先）のときだけ、読むだけで開いて返す。ほかは None を返す。
+
+    名前付きパイプは、開くだけで、書き手が現れるまで止まり、結果が返らない。/dev/zero などは、読み終わらない。
+    だから、開く前に、ふつうのファイルかを見る（--lua のファイルと同じ。設計書の 3.7）。見た後で入れ替えられても
+    止まらないように、待たない形（O_NONBLOCK。Windows にはない）で開く。読む大きさは、呼ぶ側が限る。
+    文字列でない path（手で書き換えた記録の file など）も、開かない。整数は、開いているファイルの番号として開かれ、
+    閉じると、スクリプトの標準出力などが閉じてしまう。開けないときは、OSError を起こす。
+    """
+    if not isinstance(path, str) or not os.path.isfile(path):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    return open(os.open(path, flags), "rb")
+
+
 def read_text(path):
-    """ファイルを、UTF-8 の文字として読む。読めないバイトは、置き換えの文字にする。ないとき、読めないときは、空とする。"""
+    """ログを、UTF-8 の文字として読む。読めないバイトは、置き換えの文字にする。
+
+    ないとき、読めないとき、ふつうのファイルでないときは、空とする。LOG_BYTES より大きいときは、最後の LOG_BYTES バイトを読む。
+    """
     try:
-        with open(path, "rb") as file:
-            return file.read().decode("utf-8", errors="replace")
+        file = open_regular(path)
+        if file is None:
+            return ""
+        with file:
+            size = os.fstat(file.fileno()).st_size
+            file.seek(max(0, size - LOG_BYTES))
+            # 入れ替えられた名前付きパイプでは、read が None を返すことがある。空として読む
+            return (file.read(LOG_BYTES) or b"").decode("utf-8", errors="replace")
     except OSError:
         return ""
 
@@ -615,16 +646,21 @@ def read_state(folder, strict=True):
 
     記録が「ない」のは、os.path.exists が偽のときだけである。キャプチャのフォルダがない、ふつうのファイルである、も入る。
     あるのに読めない、JSON でない、JSON のオブジェクトでない、項目が欠けているときは、strict なら失敗（F28）にする。
+    ふつうのファイルでないもの（フォルダ、名前付きパイプ、装置）と、STATE_BYTES より大きいものも、読めないものとする。
     strict でなければ（調べる操作が確かめるときと、書く直前に読み直すとき）、None を返す。
     """
     path = os.path.join(folder, STATE_NAME)
     if not os.path.exists(path):
         return None
     try:
-        with open(path, "rb") as file:
-            state = json.loads(file.read().decode("utf-8"))
-        if isinstance(state, dict) and all(key in state for key in STATE_KEYS):
-            return state
+        file = open_regular(path)
+        if file is not None:
+            with file:
+                data = file.read(STATE_BYTES + 1) or b""  # 入れ替えられた名前付きパイプでは、None が返ることがある
+            if len(data) <= STATE_BYTES:
+                state = json.loads(data.decode("utf-8"))
+                if isinstance(state, dict) and all(key in state for key in STATE_KEYS):
+                    return state
     except (OSError, ValueError, RecursionError):
         pass
     if strict:  # F28。スクリプトは、記録を消さない。消すのは、利用者だけである
@@ -661,29 +697,46 @@ def write_state(folder, state):
         raise
 
 
-def keep_result(folder, state, facts):
-    """止まった後の結果を、記録に入れる。記録に入った結果を返す。
+def keep_result(folder, state):
+    """止まったキャプチャの結果を作って、記録に入れる。記録に入った結果を返す（設計書の 3.10、4.7）。
 
     書く直前に、記録を読み直す。もう結果が入っていれば、書かずに、その結果を使う。
-    記録の file が、初めに読んだものと違えば（ほかの start が書き換えた）、書かない。
+    結果は、読み直した記録から作る。初めに読んだ後で、ほかの stop が stop_sent を書いていることがある
+    （2つの stop が同時に動いたとき）。初めに読んだ記録から作ると、止める指示で止めたのに、理由が other になる。
+    この stop が自分で送ったとき（state の stop_sent が真）も、止める指示で止めたとする。
+    記録の file が、初めに読んだものと違えば（ほかの start が書き換えた）、初めに読んだ記録から作って、書かない。
+    記録を書けないとき（書き込めない作業フォルダなど）は、作った結果を、記録に入れずに返す。
+    stop と status は、それでも答えられる。start は先へ進み、作業フォルダに書けなければ、ファイルを押さえる所で F29 になる。
     """
     current = read_state(folder, strict=False)
     if current is None or current["file"] != state["file"]:
-        return facts
+        return stopped_facts(folder, state)
     if current["result"] is not None:
         return current["result"]
+    current["stop_sent"] = current["stop_sent"] is True or state["stop_sent"] is True
+    facts = stopped_facts(folder, current)
     current["result"] = facts
-    write_state(folder, current)
+    try:
+        write_state(folder, current)
+    except OSError:
+        pass
     return facts
 
 
 def mark_stop_sent(folder, state):
-    """止める指示を送る前に、記録の stop_sent を真にする。止まった理由を「止める指示」と決めるためである。"""
+    """止める指示を送る前に、記録の stop_sent を真にする。止まった理由を「止める指示」と決めるためである。
+
+    記録を書けなくても（書き込めない作業フォルダ、Windows でほかのプロセスが記録を開いている、など）、止める。
+    書けないからと止めずに返すと、dumpcap は上限まで取り続ける。この stop の結果は、state の stop_sent で、止める指示になる。
+    """
     state["stop_sent"] = True
     current = read_state(folder, strict=False)  # 書く直前に読み直し、読み直した記録に足して書く
     if current is not None and current["file"] == state["file"]:
         current["stop_sent"] = True
-        write_state(folder, current)
+        try:
+            write_state(folder, current)
+        except OSError:
+            pass
 
 
 def cannot_create(error):
@@ -967,7 +1020,7 @@ def prepare_start(options):
                       "stop で止めてから、取り始めてください。", file=state["file"])
     # ログと記録を、新しいキャプチャのものにする前に、前のキャプチャの結果を、前のキャプチャのログから作って入れる
     if state["result"] is None:
-        keep_result(folder, state, stopped_facts(folder, state))
+        keep_result(folder, state)
 
 
 def dumpcap_arguments(interface, capture_filter, seconds, file):
@@ -1109,6 +1162,17 @@ def do_start(tshark, options):
         raise
     try:
         identity = process_identity(process.pid)  # 取り始めるのを待つ前に読む
+        if identity is None:  # F27
+            # 見分ける値のない記録の dumpcap は、後で「取っている」にならず、stop は止める指示を送れない。
+            # まだ Popen を持っているうちに、自分で止めて、取るのをやめる（下の except）。押さえたファイルは、0 バイトのままなら消す。
+            # 終わったが片付けていない dumpcap も、値は読める（Linux の Z、Windows の、Popen が持つハンドル）
+            if sys.platform == "win32":
+                how = "もう一度試してください。"
+            else:
+                how = ("/proc/<番号>/stat を読めるかを確かめてください"
+                       "（/proc を hidepid の設定で使っていると、権限を付けた dumpcap の情報を読めないことがあります）。")
+            raise Stop(1, "dumpcap を動かしましたが、そのプロセスを確かめられませんでした。確かめられないと、後で止められないので、"
+                          "dumpcap を止めて、取るのをやめました。キャプチャは取っていません。" + how)
         wait_until_ready(process, log_path, options.interface)  # F20〜F23、F27
         started = now()  # dumpcap の長さは、File: の行が出たときから数えられる
         state = {"pid": process.pid, "identity": identity, "file": file, "interface": options.interface,
@@ -1143,11 +1207,13 @@ def count_packets(path):
     """キャプチャのファイル（pcapng）を、ブロックごとにたどり、(パケットの数, 最後が切れているか) を返す。
 
     読むだけで開く。書き換えない（REQ-603）。ブロックの中身は読み飛ばす。
-    ファイルがないとき、0 バイトのときは、(0, False) である。
+    ファイルがないとき、0 バイトのとき、ふつうのファイルでないとき（名前付きパイプなど。open_regular）は、(0, False) である。
     """
     try:
-        file = open(path, "rb")
+        file = open_regular(path)
     except OSError:
+        return 0, False
+    if file is None:
         return 0, False
     with file:
         size = os.fstat(file.fileno()).st_size
@@ -1179,11 +1245,14 @@ def stopped_facts(folder, state):
     log_path = os.path.join(folder, LOG_NAME)
     log = read_text(log_path)
     final = final_lines(log)
-    packets, broken = count_packets(state["file"])
+    # 記録の file が文字列でないとき（手で書き換えた記録）は、ファイルがないとする。
+    # 整数のまま渡すと、開いているファイルの番号として扱われ、スクリプトの標準出力などを読んだり、閉じたりしてしまう
+    file = state["file"] if isinstance(state["file"], str) else None
+    packets, broken = count_packets(file)
     try:
-        size = os.path.getsize(state["file"])
-    except OSError:
-        size = 0  # ファイルがないときは、大きさを 0 とする
+        size = os.path.getsize(file) if file is not None else 0
+    except (OSError, ValueError):
+        size = 0  # ファイルがないときは、大きさを 0 とする。ValueError は、場所に NUL の文字があるとき
     try:
         changed = os.path.getmtime(log_path)
     except OSError:
@@ -1231,11 +1300,13 @@ def capture_report(state, facts=None, prefix=""):
 
     キャプチャの中身は、返さない（REQ-909）。返すのは、場所、時刻、パケットの数、止まった理由だけである。
     """
-    if facts is None:
+    # 取っているかは、facts があるかだけで決める。空の結果（手で書き換えた記録の "result": {}）でも、止まっている
+    capturing = facts is None
+    if capturing:
         message, facts = "キャプチャを取っています。", {}
     else:
         message = prefix + stop_message(facts.get("reason"), facts.get("cut"))
-    result = {"ok": True, "message": message, "capturing": not facts, "file": state["file"],
+    result = {"ok": True, "message": message, "capturing": capturing, "file": state["file"],
               "interface": state["interface"], "capture_filter": state["capture_filter"],
               "started_at": state["started_at"], "stop_at": stop_time(state["started_at"], state["stop_after_seconds"]),
               "stopped_at": facts.get("stopped_at"), "reason": facts.get("reason"), "packets": facts.get("packets"),
@@ -1338,7 +1409,7 @@ def do_stop(options):
     elif sys.platform == "linux":
         stop_on_linux(folder, state)
     # ほかの OS では、何も送らない。capture_is_running が、いつも False を返すので、止まったとして結果を作る
-    return capture_report(state, keep_result(folder, state, stopped_facts(folder, state)))
+    return capture_report(state, keep_result(folder, state))
 
 
 def do_status(options):
@@ -1364,7 +1435,7 @@ def do_status(options):
             state = current
     facts = state["result"]
     if facts is None:  # 止まった後の結果を作って、記録に入れる。後の stop が、同じ結果を返せる
-        facts = keep_result(folder, state, stopped_facts(folder, state))
+        facts = keep_result(folder, state)
     return capture_report(state, facts)
 
 
