@@ -523,7 +523,7 @@ F19〜F23、F27、F29 は、tshark の版を確かめた後に起きる。この
 | F29 | 書き込めない作業フォルダで `start` | 作業フォルダに、キャプチャのフォルダかファイルを作れませんでした（PermissionError: …）。作業フォルダに書き込めるかを確かめてください。 | — |
 | F30 | macOS で `start --interface en0` | この版では、キャプチャを取れるのは、Windows と Linux だけです。この OS（darwin）では、取り始めません。既にあるキャプチャを調べる操作（overview、list、detail）は、使えます。 | — |
 
-F27 の文は、起きたことごとに変える。取り始めるのを 10 秒待っても始まらなかったときは、「dumpcap が、10 秒たっても、取り始めませんでした。dumpcap を止めました。」で始める。取る口の一覧を読めなかったときと、`dumpcap -D -M` が 90 秒で終わらなかったときは、「dumpcap の、取る口の一覧を読めませんでした。」で始める。dumpcap を動かせなかったときは、`OSError` の名前と中身を、F16 と同じ形で、かっこの中に入れる。
+F27 の文は、起きたことごとに変える。取り始めるのを 10 秒待っても始まらなかったときは、「dumpcap が、10 秒たっても、取り始めませんでした。dumpcap を止めました。」で始める。取る口の一覧を読めなかったときと、`dumpcap -D -M` が 90 秒で終わらなかったときは、「dumpcap の、取る口の一覧を読めませんでした。」で始める。dumpcap を動かせなかったときは、起きた `OSError` の名前と中身を、F16 と同じ形で、かっこの中に入れる。名前は、F16 と同じく、Python の誤りの名前（`type(e).__name__`）のままである（`PermissionError` なら `PermissionError` と書き、`OSError` に書き換えない）。
 
 F21 の文は、取る口と取る条件の誤りにも触れる。権限がないと、dumpcap は、ない口や、誤った取る条件を渡されても、権限がないとだけ言うからである（M28）。権限を直すコマンドは、文で伝えるだけである。スクリプトも AI も、動かさない（REQ-917、7.1）。
 
@@ -599,7 +599,7 @@ Linux の root で動かすと、`tshark_message` の先頭に、tshark が書�
 | 項目 | 中身 |
 | --- | --- |
 | `pid` | dumpcap のプロセスの番号 |
-| `identity` | そのプロセスを、ほかのプロセスと見分ける値。Linux では、`/proc/<pid>/stat` の 22 番目の値（プロセスが起動した時刻）。Windows では、`GetProcessTimes` で取る、プロセスを作った時刻（整数）。dumpcap を動かした直後に、取り始めるのを待つ前に読む（4.6、6章） |
+| `identity` | そのプロセスを、ほかのプロセスと見分ける値。どの OS でも、JSON の整数で書く（文字列にしない）。Linux では、`/proc/<pid>/stat` の 22 番目の値（プロセスが起動した時刻）を、`int()` で整数にしたもの。値の番号は、1 から数える。2 番目の値（かっこで囲んだ名前）は、空白を含むことがあるので、最後の `)` より後ろの文字を空白で分け、その先頭を 3 番目の値として数える（22 番目は、分けた並びの添字 19 である）。Windows では、`GetProcessTimes` で取る、プロセスを作った時刻（`FILETIME`）を、1つの 64 ビットの整数（`(dwHighDateTime << 32) + dwLowDateTime`。100 ナノ秒を単位にした数のまま、秒などに直さない）にしたもの。dumpcap を動かした直後に、取り始めるのを待つ前に読む（4.6、6章） |
 | `file` | キャプチャのファイルの、絶対の場所（`os.path.join(os.getcwd(), CAPTURE_FOLDER, 名前)`。上） |
 | `interface` | `--interface` の値 |
 | `capture_filter` | `--capture-filter` の値。書かなかったとき（空の文字列のときも）は `null` |
@@ -1516,10 +1516,12 @@ Windows では、利用者のフォルダは `%APPDATA%\Wireshark\plugins`、Wir
 
 記録の dumpcap が動いているかは、関数 `capture_is_running(state)` の1か所で見分ける（9.1）。動いていて、しかも、記録の dumpcap と同じプロセスであるときだけ、`True` を返す。
 
+`identity` は、整数どうしを `==` で比べる（3.10）。記録の `identity` が整数でないとき（`isinstance(state["identity"], int)` が偽のとき。文字列など）は、合わないとして、`False` を返す。誤りにはしない（例外を起こさない）。
+
 | OS | 見分け方 |
 | --- | --- |
-| Linux | `/proc/<pid>/stat` を読む。読めないときは、動いていないとする。次の4つが、どれも合うときだけ、動いているとする。状態が `Z`（終わって、親に片付けられるのを待っている）でない。名前が `(dumpcap)` である。22 番目の値（起動した時刻）が、記録の `identity` と同じである。`/proc/<pid>/cmdline` をバイトのまま読み、`b"\0"` で分けた並びに、`b"-w"` と、そのすぐ後ろに `os.fsencode(state["file"])` がある（文字に直してから比べない。場所に空白や日本語があっても、同じに比べられる） |
-| Windows | ctypes で、`OpenProcess` を、`PROCESS_QUERY_LIMITED_INFORMATION` と `SYNCHRONIZE` の権限で呼んで、プロセスを開く。開けないときは、動いていないとする。`WaitForSingleObject(h, 0)` が `WAIT_TIMEOUT`（`0x102`）である。`QueryFullProcessImageNameW` の名前の最後が、`dumpcap.exe` である（大文字と小文字は区別しない）。`GetProcessTimes` の、作った時刻が、記録の `identity` と同じである。この4つが、どれも合うときだけ、動いているとする。記録の `file` は、確かめない（下） |
+| Linux | `/proc/<pid>/stat` を読む。読めないときは、動いていないとする。次の4つが、どれも合うときだけ、動いているとする。状態が `Z`（終わって、親に片付けられるのを待っている）でない。名前が `(dumpcap)` である。22 番目の値（起動した時刻。数え方は 3.10）を `int()` で整数にしたものが、記録の `identity` と同じである。`/proc/<pid>/cmdline` をバイトのまま読み、`b"\0"` で分けた並びに、`b"-w"` と、そのすぐ後ろに `os.fsencode(state["file"])` がある（文字に直してから比べない。場所に空白や日本語があっても、同じに比べられる） |
+| Windows | ctypes で、`OpenProcess` を、`PROCESS_QUERY_LIMITED_INFORMATION` と `SYNCHRONIZE` の権限で呼んで、プロセスを開く。開けないときは、動いていないとする。`WaitForSingleObject(h, 0)` が `WAIT_TIMEOUT`（`0x102`）である。`QueryFullProcessImageNameW` の名前の最後が、`dumpcap.exe` である（大文字と小文字は区別しない）。`GetProcessTimes` の、作った時刻を 3.10 と同じ 64 ビットの整数にしたものが、記録の `identity` と同じである。この4つが、どれも合うときだけ、動いているとする。記録の `file` は、確かめない（下） |
 | ほかの OS | いつも `False` を返す（記録の中身は見ない）。だから、「取っている」にならない。`stop` と `status` は、止まったとして結果を作り、`stop` は、何も送らない（4.7）。`start` は、F30 で断るので、この OS で dumpcap を動かすことはない（4.6、12章の28番） |
 
 | 決めたこと | 理由 |
@@ -1912,7 +1914,7 @@ README の文面は、テストで確かめない。文は、実物の [README.m
 - パイプでは、取る条件は、黙って無視される（M28）。だから、パイプで取るテストを、取る条件（REQ-913、REQ-914）の確かめに使わない。取る条件は、ループバックで取るテストと、偽の dumpcap で確かめる。
 - 書く側は、いつも、数を決めて、間を空けて書く（パイプには、決めた数のパケットを書く。ループバックには、20 ミリ秒ごとに1個、決めた数だけ送る）。間を空けずに送り続けると、ファイルがすぐに大きくなる。調べている途中で、42 GB のファイルができたことがある（M28）。
 - `start` には、なるべく短い `--duration`（30 秒以内）を付ける。スクリプトは、いつも、大きさの上限も渡す（4.6）。テストが途中で落ちても、dumpcap は、自分で止まる。
-- テストが取り始めた dumpcap は、テストの後片付けで、必ず止める。止める前に、記録の `pid` のプロセスが、そのテストの dumpcap であることを、6章と同じ方法で確かめる。確かめられないプロセスには、止める指示を送らない。
+- テストが取り始めた dumpcap は、テストの後片付けで、必ず止める。止める前に、記録の `pid` のプロセスが、そのテストの dumpcap であることを確かめる。確かめには、スクリプトの `capture_is_running(記録)` を呼ぶ（6章。テストが差し替えていたときも、差し替える前の本物を呼ぶ）。テストが、`/proc` や `GetProcessTimes` を、自分で読んで比べることはしない。`True` を返さないプロセスには、止める指示を送らない。
 - 作業フォルダは、テストが作った一時フォルダにする。取ったキャプチャは、テストの後片付けで、一時フォルダごと消す。消すのはテストで、スクリプトではない（REQ-916）。
 - `TakeCaptureTest` の作業フォルダは、一時フォルダの中に作る、名前に空白と日本語のあるフォルダ（`作業 フォルダ 日本語`）にする。記録の `file`、dumpcap の `-w`、Linux の `/proc/<pid>/cmdline` の比べ方（6章）が、空白と日本語のある場所でも合うことを、ふだんのテストで確かめるためである（REQ-012）。
 - パイプで取るテストは、飛ばさない。取る権限が要らないからである。Windows で、Npcap がなくてもパイプから取れることは、CI の Windows のマシンで確かめた（dumpcap 4.6.10。M29 の CI の計測）。CI で取れないと分かったら、この設計とテストを、同じ変更の中で直す。黙って飛ばさない。
@@ -2302,7 +2304,7 @@ DissectorTable.get("udp.port"):add(40100, p)
 | `test_file_names_never_overwrite` | REQ-915 | `now()` を、決めた日時を返すものに差し替える。その名前のファイル（中身は `keep`）を、先に `wireshark-captures/` に置いておく。`start` の `file` は、名前の後ろに `-2` が付いたものである。先に置いたファイルの中身は、`keep` のままである |
 | `test_captures_are_never_deleted` | REQ-916 | 取って止めた後に、もう一度取って止める。1回目のファイルは、残っている。次に、偽の dumpcap（取る条件の誤りの文を書いて終わる）で `start` を失敗させる。前の2つのファイルと、記録とログは、残っている。なくなったのは、失敗した `start` が押さえた、0 バイトのファイルだけである（3.10） |
 | `test_only_our_own_dumpcap_is_stopped` | REQ-908、REQ-909 | テストが、dumpcap でないプロセス（`[sys.executable, "-c", "import time; time.sleep(60)"]`）を動かす。そのプロセスの番号を書いた記録（ほかの項目は、取ったときの記録の写し。`result` は `null`）と、空のログを置いて、`status` と `stop` を動かす。どちらも、止まったとして返し（`reason` は `other`）、そのプロセスは、動き続けている（止める指示を送らない。6章）。テストの後片付けで、テストが、そのプロセスを止める。Linux では、別の作業フォルダで取っている dumpcap の番号を書いた記録（`file` は、この作業フォルダのもの）でも、同じである。その dumpcap は、動き続けている。Windows では、`file` を確かめないので（6章）、この2つ目は確かめない |
-| `test_capture_is_running_checks_identity` | REQ-910、REQ-911 | `capture_is_running` そのものを確かめる。記録の番号のプロセスがないときは `False`。dumpcap でないプロセスのときは `False`。動いている dumpcap で、`identity` が違うときは `False`。Linux では、`file` が違うときも `False` で、両方が合うときだけ `True`（Windows では、`file` を確かめない。6章）。Linux では、終わって `Z` の状態の dumpcap（同じプロセスの中で動かし、`os.waitpid` で片付ける前）も `False` である |
+| `test_capture_is_running_checks_identity` | REQ-910、REQ-911 | `capture_is_running` そのものを確かめる。パイプから取った `start` の後の記録の `identity` は、`int` である（3.10）。記録の番号のプロセスがないときは `False`。dumpcap でないプロセスのときは `False`。動いている dumpcap で、`identity` が違うとき（記録の `identity` に 1 を足した整数にする）は `False`。`identity` を、同じ値の文字列（`str(state["identity"])`）にしたときも、誤りにならずに `False` である（6章）。Linux では、`file` が違うときも `False` で、両方が合うときだけ `True`（Windows では、`file` を確かめない。6章）。Linux では、終わって `Z` の状態の dumpcap（同じプロセスの中で動かし、`os.waitpid` で片付ける前）も `False` である |
 | `test_capture_results_are_one_line_json` | REQ-015、REQ-605 | 4つの操作（`status --wait` も）の、成功と失敗の結果が、どれも、ASCII だけの1行の JSON で、8,000 文字以内である。標準エラー出力は空である（同じプロセスの中で動かしたときも、`ResourceWarning` が出ない。9.1）。失敗の項目は、3.3 の順である |
 
 `CaptureFailureTest` のテスト：
@@ -2315,7 +2317,7 @@ DissectorTable.get("udp.port"):add(40100, p)
 | `test_no_permission` | REQ-917 | 上と同じ差し替えで（`dumpcap -D -M` は `lo` のある一覧を返す。9.1）、偽の dumpcap が、M28 の権限の文（`You do not have permission to capture on device "lo".`）を書いて、終了コード 1 で終わる。`start` は F21 で、`dumpcap_message` がある。`message` に、Linux では `wireshark` と `setcap` か `getcap` が、Windows では `Npcap` がある。`subprocess.run` に渡されたのは、`tshark --version` と `dumpcap -D -M` だけである（権限を変えるコマンドを動かさない） |
 | `test_no_such_interface` | REQ-917、REQ-904、REQ-905 | `list_interfaces` を、`lo` と `eth0` だけを返すものに差し替える。`--interface` に、`any`、`TCP@127.0.0.1:9`、`rpcap://h/eth0`、`-`、テストが作った FIFO の場所、`LO`、`lo `（後ろに空白）を書くと、どれも F22 で、`message` に `interfaces` があり、`dumpcap_message` はない。`subprocess.Popen` は呼ばれず、ファイルも記録もできない（一覧の名前と、1文字も違わないときだけ取る。4.6）。次に、一覧にある名前で、偽の dumpcap が、`There is no device named "eth0".`、`There is no interface with that adapter index`、`could not be initiated`（Npcap の文なし）のどれかを書いて終わると、どれも F22 で、`dumpcap_message` がある（一覧を取った後に、口が消えたとき） |
 | `test_bad_capture_filter_is_refused` | REQ-914 | 偽の dumpcap が、`Invalid capture filter` を含む文を書いて終わると、F23 で、`dumpcap_message` がある。取り始めない（記録は書かれず、押さえたファイルは消える）。本物の dumpcap での確かめは、`LoopbackCaptureTest` にある（パイプでは、取る条件が無視されるので、確かめられない。4.6） |
-| `test_unexpected_dumpcap_failure` | REQ-016、REQ-017 | 偽の dumpcap が `boom` と書いて終了コード 1 で終わると、F27（終了コード 1）で、`dumpcap_message` が `boom` である。`subprocess.Popen` が、いつも `OSError` を起こすと、F27 で、`dumpcap_message` はなく、`message` に `OSError` がある。覚えた呼び出しは、Linux では1回、Windows では2回である（Windows では、`OSError` の後に、`CREATE_BREAKAWAY_FROM_JOB` を外して、もう1回だけ呼ぶ。3.7）。Windows では、`CREATE_BREAKAWAY_FROM_JOB` を付けたときだけ `PermissionError`（`winerror` 5）を起こすように差し替えると、`subprocess.Popen` が2回呼ばれ、2回目には、このフラグがなく、ほかの2つのフラグはある。取り始めて、成功する（3.7） |
+| `test_unexpected_dumpcap_failure` | REQ-016、REQ-017 | 偽の dumpcap が `boom` と書いて終了コード 1 で終わると、F27（終了コード 1）で、`dumpcap_message` が `boom` である。差し替えた `subprocess.Popen` が、キャプチャを取る呼び出し（9.1）のたびに、覚えた後で、文字列1つだけを渡して作った `OSError`（`OSError("…")`。`errno` も `winerror` もないので、種類は `OSError` そのもので、`PermissionError` などにならない）を起こすと、F27 で、`dumpcap_message` はなく、`message` に `OSError` がある（3.9）。覚えた呼び出しは、Linux では1回、Windows では2回である（Windows では、`OSError` の後に、`CREATE_BREAKAWAY_FROM_JOB` を外して、もう1回だけ呼ぶ。3.7）。Windows では、`CREATE_BREAKAWAY_FROM_JOB` を付けたときだけ `PermissionError`（`winerror` 5）を起こすように差し替えると、`subprocess.Popen` が2回呼ばれ、2回目には、このフラグがなく、ほかの2つのフラグはある。取り始めて、成功する（3.7） |
 | `test_broken_state_file` | REQ-910、REQ-911 | `wireshark-captures/.capture.json` に `{` とだけ書く。`start`、`stop`、`status` は F28 で、結果に `tshark` はない。同じフォルダに置いたキャプチャの `overview`、`list`、`detail` は、成功し、記録がないときと同じ結果である（3.10）。項目が欠けた記録（`pid` がない）と、JSON の配列の記録でも、同じである。記録は、書き換わっていない |
 | `test_capture_folder_cannot_be_created` | REQ-915 | 作業フォルダに、`wireshark-captures` という名前のふつうのファイルを置く（9.1）。同じプロセスの中で、`list_interfaces` を、`lo` を返すものに差し替えて、`start --interface lo`。F29（終了コード 2）で、結果に `tshark` がある。番号を変えて試し続けない（すぐに返る）。`subprocess.Popen` は、呼ばれない。その後の `stop` は F26 で、`status` は、記録がないときの結果（`capturing` が `false`）である（記録の場所が `os.path.exists` でないので、記録はないとする。3.10）。置いたファイルは、変わっていない |
 | `test_nothing_to_stop` | REQ-908 | 何も取っていない作業フォルダで `stop` は F26 で、結果に `tshark` はない。作業フォルダに、何もできない |
@@ -2405,7 +2407,7 @@ DissectorTable.get("udp.port"):add(40100, p)
 | --- | --- | --- |
 | `test_frozen_copy_is_unchanged` | REQ-001 | 写しのバイトの `\r\n` を `\n` に直したものの SHA-256 が、`1bea1af9f9b008f0ac382175eadd895fbd9032bfbe2a3b2491eed902c37e5bb5` である（M30）。Windows で取り出すと、改行が `\r\n` になることがあるので、直してから比べる。git は動かさない（CI の取り出しは浅いので、`4bf79e5` がないことがある） |
 | `test_existing_operations_unchanged` | REQ-001、REQ-602、REQ-603 | 下のコマンドの並びの1つ1つを、写しと、いまのスクリプトで、続けて動かす。並び全体を、`concurrent.futures.ThreadPoolExecutor`（`max_workers` は `os.cpu_count() or 2`）で、いくつか同時に動かす。1つの仕事の中で、写しを動かし、続けて、いまのスクリプトを動かす。どちらも `[sys.executable, "-B", スクリプト] + 引数` で、同じ作業フォルダ、同じ環境変数、同じ引数である。終了コード、標準出力の文字列そのもの、標準エラー出力が、下の「違ってよいところ」のほかは、1文字も違わない。どちらの標準出力も、1行の JSON で、8,000 文字以内である。動かす前と後で、作業フォルダとスキルのフォルダの中身（ファイルの名前、大きさ、中身）が同じである（新しいファイルも、`wireshark-captures/` も、できない） |
-| `test_state_file_does_not_change_results` | REQ-911 | 2回目の比べ方である。作業フォルダの `wireshark-captures/` に置いた5つのキャプチャの写しで、`overview`、`list`（引数なしと、条件を1つ）、`detail --frames 4`（`--hex` なしと、あり）を動かす（25 個）。この比べ方は、同時に動かさず、1つずつ順に動かす。キャプチャを変えるたびに、そのフォルダの記録を、いま調べるキャプチャを指すもの（3.10 の項目がそろったもの。`result` は `null`）に書き直し、空のログを置く。記録の `pid` と `identity` は、3通りにする。(1) テストが動かして、終わるのを待ったプロセスの番号。(2) テストが動かしている、dumpcap でないプロセス（`time.sleep` を続ける Python）の番号。(3) 本物の dumpcap が取っているときの番号と `identity`。テストが、別の作業フォルダ X で、パイプから取る `start` を、同じプロセスの中で動かし（9.1）、X の記録の `pid` と `identity` を写す。(1) と (2) では、どの OS でも、いまのスクリプトの結果は、写しの結果と、1文字も違わない。(3) を写しと比べるのは、Linux だけである。記録の `file` が、dumpcap の `-w` と違うので、`capture_is_running` が `False` になり、F25 にしない（6章、3.10）。Windows では、記録の `file` を確かめないので（6章、12章の30番）、(3) の 25 個は、どれも F25 になることを確かめる。どの場合も、記録とログは、書き換わっていない。最後に、(4) X で、X のキャプチャのファイル（X の記録の `file`）に `overview` を動かすと、F25 になることを確かめる。(4) は、0.3.0 で、わざと変えたところなので、写しとは比べない。後片付けで、X で `stop` を動かす |
+| `test_state_file_does_not_change_results` | REQ-911 | 2回目の比べ方である。作業フォルダの `wireshark-captures/` に置いた5つのキャプチャの写しで、`overview`、`list`（引数なしと、条件を1つ）、`detail --frames 4`（`--hex` なしと、あり）を動かす（25 個）。この比べ方は、同時に動かさず、1つずつ順に動かす。キャプチャを変えるたびに、そのフォルダの記録を、いま調べるキャプチャを指すもの（3.10 の項目がそろったもの。`result` は `null`）に書き直し、空のログを置く。記録の `pid` と `identity` は、3通りにする。(1) テストが動かして、終わるのを待ったプロセスの番号。(2) テストが動かしている、dumpcap でないプロセス（`time.sleep` を続ける Python）の番号。(1) と (2) の `identity` は、整数の 0 にする（3.10）。(3) 本物の dumpcap が取っているときの番号と `identity`。テストが、別の作業フォルダ X で、パイプから取る `start` を、同じプロセスの中で動かし（9.1）、X の記録の `pid` と `identity` を写す。(1) と (2) では、どの OS でも、いまのスクリプトの結果は、写しの結果と、1文字も違わない。(3) を写しと比べるのは、Linux だけである。記録の `file` が、dumpcap の `-w` と違うので、`capture_is_running` が `False` になり、F25 にしない（6章、3.10）。Windows では、記録の `file` を確かめないので（6章、12章の30番）、(3) の 25 個は、どれも F25 になることを確かめる。どの場合も、記録とログは、書き換わっていない。最後に、(4) X で、X のキャプチャのファイル（X の記録の `file`）に `overview` を動かすと、F25 になることを確かめる。(4) は、0.3.0 で、わざと変えたところなので、写しとは比べない。後片付けで、X で `stop` を動かす |
 | `test_analysis_creates_nothing_with_state` | REQ-603、REQ-911 | いまのスクリプトを読み込み、`subprocess.run` を、本物を呼んで引数を記録するものに差し替える。上の (1)、(2) と、壊れた記録（`{`）のそれぞれで、`overview`、`list`、`detail` を動かす。呼ばれたのは、`tshark --version` と、キャプチャを読む tshark の2回だけで、引数は、記録がないときと同じである（dumpcap は呼ばれない）。空の作業フォルダで動かした `check` と、ほかの3つの操作の後も、作業フォルダは空のままで、`wireshark-captures/` もできない。`find_dumpcap` を、`None` を返すものに差し替えても、4つの操作の結果は変わらない（調べる操作は、dumpcap に頼らない） |
 
 コマンドの並びは、テストの中で組み立てる。実測した並び（914 個。M30）を、次のように減らしたものである（650 個ほど）。
@@ -2520,7 +2522,7 @@ CI のことばを、先に説明する。ジョブは、CI が1台のマシン�
 | スキルのテストが落ちても、後ろの手順（root でのテスト、文書のテスト、Git Bash の参考の手順）は動かす（`!cancelled()`） | 落ちたものを、1回の実行で、全部見るためである。最初の実行では、スキルのテストが落ちたときに、文書のテストが動かなかった（M20） |
 | 版を記録に残す手順を置く（tshark と、その中の Lua。Python、uv、シェル）。Windows では、ユーザーが管理者の権限を持つかと、PATH に tshark があるかも、記録に残す。失敗しても、合否には関わらせない | テストの結果を読むときに、どの版での結果かが要る（M20）。管理者の権限と PATH は、Lua ディセクタの読み込みと、tshark の探し方の結果を読むときに要る（M23） |
 | Windows では、空白を入れずに書いた条件を、Git Bash から1回渡して、結果を記録に残す。失敗しても、合否には関わらせない | SKILL.md が、書かないように伝える書き方である（7.1）。テストには入れない（9.5）。実物の Git Bash が値を書き換えるかを、記録として残す（M20） |
-| Linux では、tshark を入れた後に、`sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap` で、dumpcap に取る権限を付ける | GitHub の Linux のマシンは、root でないユーザーで手順を動かす。Ubuntu のパッケージは、何も尋ねずに入れると、dumpcap に権限を付けない（M28。GitHub のマシンでも、権限がなかった。M29 の CI の計測）。付けないと、ループバックで取るテストが、飛ばされる。これは CI のマシンの準備である。スクリプトは、権限を変えない（REQ-917）。この形で取れることは、この PC で確かめた（M28）。GitHub のマシンでは、まだ動かしていない（計測の計画） |
+| Linux では、tshark を入れた後に、`sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap` で、dumpcap に取る権限を付ける | GitHub の Linux のマシンは、root でないユーザーで手順を動かす。Ubuntu のパッケージは、何も尋ねずに入れると、dumpcap に権限を付けない（M28。GitHub のマシンでも、権限がなかった。M29 の CI の計測）。付けないと、ループバックで取るテストが、飛ばされる。これは CI のマシンの準備である。スクリプトは、権限を変えない（REQ-917）。この形で権限を付けると、root でないユーザーが、ループバックで取れた。この PC（M28）でも、GitHub のマシン（手順のユーザーの `runner`。M29 の CI の計測の、Linux の2回目）でも、確かめた |
 | Linux では、ループバックで取るテスト（`LoopbackCaptureTest`）を、別の手順で、もう一度動かす。出力に `skipped` があれば、その手順を失敗にする | このクラスは、取る権限がないと、飛ばす（9.1）。権限を付け損ねたまま、合格に見えないようにする。スキルのテストの手順でも動くので、2回動くことになる。数秒で終わる |
 | Windows では、Npcap を入れない | GitHub の Windows のマシンには、Npcap がない。Chocolatey の wireshark のパッケージも、Npcap を入れない。Npcap を、何も尋ねずに入れられるのは、有償の版だけである（M29）。だから、Windows の CI では、Npcap がないときの動き（F20）を確かめる。パイプで取るテストは、Npcap がなくても動いた（dumpcap 4.6.10。M29 の CI の計測） |
 | 版を記録に残す手順に、dumpcap の版と、取る口の一覧（`dumpcap -D`）を足す。Windows では、Npcap のフォルダがあるかも、記録に残す。合否には関わらせない | dumpcap の版は、スクリプトが確かめない（3.6）。テストの結果を読むときに要る。Windows の `dumpcap -D` は、Npcap がないと、終了コード 2 で終わった（M29 の CI の計測）。その文も、記録として残す |
@@ -2536,7 +2538,7 @@ Windows での動きと、新しい版の tshark での動きは、この CI で
 3. 「スキルのテスト」の後ろに、「ループバックで取るテスト（Linux）」。スキルのフォルダで、`python -B -m unittest -v tests.test_capture.LoopbackCaptureTest` を動かし、出力を、ファイルにも書く。出力に `skipped` があれば、失敗にする（`!cancelled()`）。
 4. 一時的な計測の手順（「計測：…」）と、`tests/probe/` を消す。計測の結果を、実測の記録の M29 に書いた後である。
 
-0.3.0 のテストを、CI では、まだ動かしていない。一時的な計測の手順は、1回動かした（コミット `9e8bd6e`。M29 の CI の計測）。Windows のマシンでは、Npcap がなくてもパイプから取れた。Ctrl+Break も届いた。ただし、パイプから取ったときは、書く側がパイプを開いている間、dumpcap が終わらなかった。この結果に合わせて、4.7、6章、9.1、9.4 を直した。GitHub の Linux のマシンで、`setcap` の後にループバックで取れるかは、計測の手順が途中で止まったので、まだ分からない（計測の計画）。結果が、この設計と合わなければ、9.1、9.4 と、この節を、同じ変更の中で直す。
+0.3.0 のテストを、CI では、まだ動かしていない。一時的な計測の手順は、コミット `9e8bd6e` で動かした（M29 の CI の計測）。Linux の手順は、途中で止まったので、直して、コミット `f03c837` で、もう1回動かした（M29 の CI の計測の、Linux の2回目）。Windows のマシンでは、Npcap がなくてもパイプから取れた。Ctrl+Break も届いた。ただし、パイプから取ったときは、書く側がパイプを開いている間、dumpcap が終わらなかった。この結果に合わせて、4.7、6章、9.1、9.4 を直した。GitHub の Linux のマシンでは、`setcap` の後に、root でないユーザーが、ループバックで取れた（5個のうち5個。ファイルの権限は 0600）。口ごとの数の行は、`Packets received/dropped on interface 'Loopback: lo': 5/0 …` のように、口の名前（`lo`）ではなく、別名を付けた形で口を書いた。4.7 の「最後の数の行」の見分け方は、`'` と `'` の間を問わないので（`'.*'`）、この形でも合う。この設計で、この行の口の名前を使うところは、ほかにない。0.3.0 のテストの CI の結果が、この設計と合わなければ、9.1、9.4 と、この節を、同じ変更の中で直す。
 
 ### 9.7 AI を動かして確かめる試験
 

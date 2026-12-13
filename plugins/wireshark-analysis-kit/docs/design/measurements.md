@@ -5,7 +5,7 @@ tshark や CLI の版を上げたら、ここを確かめ直す。
 
 ## 確かめた環境
 
-M20 より前の節は、次の環境で確かめた。M20 は、GitHub の CI のマシン（Windows と Linux）で確かめた。M21、M22、M24、M25 は、AI を動かす試験である。M26 は、そのうちの試験5だけを、繰り返した確かめである。M23 は、CI での確かめの続きである。環境は、それぞれの節に書いてある。M19 より前の節は、2026-12-07 に確かめた。ただし、M3、M4、M9、M12、M14 には、2026-12-08 に足した実測がある。足したところに、日付を書いてある。M28 と M30 は、0.3.0 のキャプチャを取る操作のために、2026-12-13 に、この表と同じ形の環境（Ubuntu 24.04、Python 3.13.18、uv 0.11.32、tshark と dumpcap 4.2.2）で確かめた。M29 は、Windows のことを、ソースコードと文書を読んで分かったこと（1〜10）と、CI の一時的な計測の結果である。CI の計測は、dumpcap 4.6.10 の Windows Server 24H2（`windows-latest`。Npcap なし）と、dumpcap 4.2.2 の `ubuntu-24.04` で動かした（実行 49097701889）。Npcap のある Windows では、動かしていない。
+M20 より前の節は、次の環境で確かめた。M20 は、GitHub の CI のマシン（Windows と Linux）で確かめた。M21、M22、M24、M25 は、AI を動かす試験である。M26 は、そのうちの試験5だけを、繰り返した確かめである。M23 は、CI での確かめの続きである。環境は、それぞれの節に書いてある。M19 より前の節は、2026-12-07 に確かめた。ただし、M3、M4、M9、M12、M14 には、2026-12-08 に足した実測がある。足したところに、日付を書いてある。M28 と M30 は、0.3.0 のキャプチャを取る操作のために、2026-12-13 に、この表と同じ形の環境（Ubuntu 24.04、Python 3.13.18、uv 0.11.32、tshark と dumpcap 4.2.2）で確かめた。M29 は、Windows のことを、ソースコードと文書を読んで分かったこと（1〜10）と、CI の一時的な計測の結果である。CI の計測は、dumpcap 4.6.10 の Windows Server 24H2（`windows-latest`。Npcap なし）と、dumpcap 4.2.2 の `ubuntu-24.04` で動かした（実行 49097701889）。Linux の手順は、途中で止まったので、直して、もう1回動かした（実行 49104410516）。Npcap のある Windows では、動かしていない。
 
 | 項目 | 値 |
 | --- | --- |
@@ -48,7 +48,7 @@ M20 より前の節は、次の環境で確かめた。M20 は、GitHub の CI �
 | M26 | 試験5だけを繰り返した確かめ（「[passage omitted]」） | 2026-12-08 | Claude Code 2.1.339、tshark 4.2.2、Ubuntu 24.04.5 |
 | M27 | Wireshark に入れてある Lua と、報告の形の指定（0.2.0） | 2026-12-09 | Claude Code 2.1.340、tshark 4.2.2、Ubuntu 24.04.5。CI は、4.6.10 の Windows と、4.2.2 の Ubuntu |
 | M28 | dumpcap（Linux）：取る口の一覧、取り始めと止め方、誤り、権限、パイプ、パケットの数え方 | 2026-12-13 | dumpcap 4.2.2（一部は 4.4.19）、Ubuntu 24.04.5。root と、root でないユーザーと、`unshare -U`。コマンドをまたぐ確かめは、Claude Code 2.1.42（クラウドの Linux）。13 の bash は、5.2.21 |
-| M29 | dumpcap（Windows）：ソースと文書を読んで分かったこと | 2026-12-13 | ソースを読んだ（1〜10。4.2.14、4.4.20、4.6.10、5.0.0）。CI の計測：dumpcap 4.6.10、Windows Server 24H2（`windows-latest`、Npcap なし）と、dumpcap 4.2.2、`ubuntu-24.04`（実行 49097701889） |
+| M29 | dumpcap（Windows）：ソースと文書を読んで分かったこと | 2026-12-13 | ソースを読んだ（1〜10。4.2.14、4.4.20、4.6.10、5.0.0）。CI の計測：dumpcap 4.6.10、Windows Server 24H2（`windows-latest`、Npcap なし）と、dumpcap 4.2.2、`ubuntu-24.04`（実行 49097701889。Linux は、実行 49104410516 でも） |
 | M30 | リグレッションのテストのための実測（0.2.0 の写しとの比べ方） | 2026-12-13 | tshark 4.2.2、Ubuntu 24.04.5。root と `unshare -U`。Python 3.13.18、uv 0.11.32 |
 
 ## コマンドの書き方
@@ -2147,7 +2147,7 @@ printf '%s\n' 'host 10.0.0.2 and tcp port 1883' | wc -l                 # → 1
 
 ## M29 dumpcap（Windows）：ソースと文書を読んで分かったこと
 
-1〜10 は、実測ではない。2026-12-13 に、ソースコードと文書を読んで、予測したことである。この環境には、Windows の PC がない。最後の「CI の計測の結果」は、CI の Windows のマシンで、実際に動かした結果である。予測と違うところは、結果のほうを正しいとする。
+1〜10 は、実測ではない。2026-12-13 に、ソースコードと文書を読んで、予測したことである。この環境には、Windows の PC がない。最後の「CI の計測の結果」は、CI の Windows と Linux のマシンで、実際に動かした結果である。予測と違うところは、結果のほうを正しいとする。
 
 - 読んだもの：Wireshark のソース（タグ `v4.2.14`、`v4.4.20`、`v4.6.10`、`v5.0.0`）。CPython の `Modules/posixmodule.c`（3.10〜3.14）。libuv の `src/win/process.c`。GitHub Actions の runner と runner-images。Npcap の文書。Claude Code と GitHub Copilot CLI の文書と変更の記録。
 - 行の番号は、とくに書かなければ、4.2.14 のものである。
@@ -2238,7 +2238,7 @@ printf '%s\n' 'host 10.0.0.2 and tcp port 1883' | wc -l                 # → 1
 
 ### CI の計測の結果
 
-2026-12-13 に、ブランチのコミット `9e8bd6e` で、CI の一時的な計測の手順を1回動かした（GitHub Actions の実行 `49097701889`）。
+2026-12-13 に、ブランチのコミット `9e8bd6e` で、CI の一時的な計測の手順を1回動かした（GitHub Actions の実行 `49097701889`）。Linux の手順は、途中で止まったので、直して、コミット `f03c837` で、もう1回動かした（実行 `49104410516`。この節の最後の「Linux の2回目」）。
 
 Windows のマシン（`windows-latest`、Windows Server 24H2。dumpcap 4.6.10。Python 3.15.2。Npcap なし。手順の Python は、ジョブに入っていた）：
 
@@ -2284,7 +2284,7 @@ dumpcap：10 秒たっても終わらない
 - 口ごとの数の行は、パイプから取ったときも出た（Linux の FIFO でも出た。下）。dumpcap のソースでは、この行は、取る口の種類によらず書かれる（4.2.14 の `dumpcap.c:4781`、4.6.10 の `:4712`）。
 - `CREATE_BREAKAWAY_FROM_JOB` は、GitHub Actions のジョブでは断られた。付けずに動かし直す形（設計書の 3.7）で動いた。
 
-GitHub の Linux のマシン（`ubuntu-24.04`。dumpcap 4.2.2。手順のユーザーは uid 1001 の `runner`）：
+GitHub の Linux のマシン（1回目。`ubuntu-24.04`。dumpcap 4.2.2。手順のユーザーは uid 1001 の `runner`）：
 
 ```text
 getcap /usr/bin/dumpcap：何も出ない（取る権限は付いていない）
@@ -2301,7 +2301,63 @@ dumpcap -i lo …（setcap の前）：dumpcap: You do not have permission to ca
 ```
 
 - 1つの口に、いくつもアドレスがあるときは、`,` で区切って並ぶ。IPv6 のアドレスも、そのまま出た。
-- 計測の手順は、`setcap` の前の、権限のない `dumpcap -i lo` が終了コード 1 で終わったところで、止まった（手順のシェルが `bash -e` だった）。だから、`setcap` の後にループバックで取れるかは、まだ分からない（計測の計画）。
+- 計測の手順は、`setcap` の前の、権限のない `dumpcap -i lo` が終了コード 1 で終わったところで、止まった（手順のシェルが `bash -e` だった）。手順の初めに `set +e` を足して、もう1回動かした（下の「Linux の2回目」）。
+
+Linux の2回目（実行 `49104410516`。コミット `f03c837`。`ubuntu-24.04`。dumpcap 4.2.2。Python 3.15.2。手順のユーザーは uid 1001 の `runner`）：
+
+```text
+getcap /usr/bin/dumpcap：何も出ない（取る権限は付いていない）
+dumpcap -D -M：
+1. enp39s0			0	10.0.130.116,fe80::ff:eeff:fe4d:d397	network
+2. any			0		network
+3. lo		Loopback	0	127.0.0.1,::1	loopback
+4. docker0			0	172.17.0.1	network
+5. bluetooth-monitor			4		network
+6. nflog			0		network
+7. nfqueue			0		network
+8. dbus-system			0		network
+9. dbus-session			0		network
+FIFO（M28 の 8 と同じ確かめ。tests/probe/fifo_probe.py）：
+A 書く側がいない：1.5 秒待っても、File: の行は出ない
+A 書く側が開いたが、見出しを書かない：1.5 秒待っても、File: の行は出ない
+A 見出しを書いた：その 0.002 秒後に File: の行
+A 5個書いて、すぐに SIGINT：rc=0、入ったのは 4 個
+  ログの最後：\rPackets captured: 4
+              Packets received/dropped on interface '…/a.fifo': 4/1 (pcap:0/dumpcap:0/flushed:1/ps_ifdrop:0) (80.0%)
+B 1 秒何も書かずに SIGINT：rc=0、3個のうち3個
+C -a duration:2、何も書かない：File: から 2.001 秒で終わった（rc=0）。ログの最後の数の行は 0/0
+D -a filesize:50：50,564 バイトで止まった（rc=0）。48 個入った。書く側は BrokenPipeError を受けた。数の行は 48/0
+E 書く側が閉じた：その 0.0 秒後に終わった（rc=0）。4個のうち4個。数の行は 4/0
+F -f 'udp port 1'（UDP は書いていない）：4個のうち4個が入った
+
+$ dumpcap -i lo -a duration:1 -a filesize:1000 -q -w /tmp/np.pcapng      # setcap の前。exit=1
+Capturing on 'Loopback: lo'
+dumpcap: You do not have permission to capture on device "lo".
+(socket: Operation not permitted)
+Please check to make sure you have sufficient permissions.
+…（M28 の 9 と同じ文が続く。最後は、setcap の方法）
+$ sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap; getcap /usr/bin/dumpcap
+/usr/bin/dumpcap cap_net_admin,cap_net_raw=eip
+（裏で、1 秒待ってから、5 個の UDP を、10 ミリ秒の間を空けて、127.0.0.1 の 50990 に送る Python を動かした）
+$ dumpcap -i lo -f 'udp port 50990' -a duration:3 -a filesize:1000 -q -w /tmp/lo.pcapng      # exit=0
+Capturing on 'Loopback: lo'
+File: /tmp/lo.pcapng
+（空の行）
+Packets captured: 5
+Packets received/dropped on interface 'Loopback: lo': 5/0 (pcap:0/dumpcap:0/flushed:0/ps_ifdrop:0) (100.0%)
+$ capinfos -c -M /tmp/lo.pcapng
+Number of packets:   5
+$ ls -l /tmp/lo.pcapng
+-rw------- 1 runner runner 756 Dec 13 11:34 /tmp/lo.pcapng
+$ sudo setcap -r /usr/bin/dumpcap; getcap /usr/bin/dumpcap      # 何も出ない（元に戻した）
+```
+
+- `setcap cap_net_raw,cap_net_admin=eip` の後は、GitHub の Linux のマシンでも、root でないユーザー（`runner`）が、ループバックで取れた。5個のうち5個が入った。ファイルの権限は、0600 だった。M28 の 9 と同じ結果である。
+- 権限がないときの文と終了コード 1 は、M28 の 9 と同じだった。
+- 口ごとの数の行の口は、名前の `lo` ではなく、別名を付けた `Loopback: lo` だった。`Capturing on` の行と同じ形である（M28 の 2 も同じ）。別名のない FIFO では、場所だけだった。
+- `dumpcap -D -M` は、4.2 の形（タブで区切った行）だった。`lo` の行は、別名が `Loopback`、アドレスが `127.0.0.1,::1`、種類が `loopback` である。口の並びは、1回目と違った（`eth0`、`enP35504s1`、`mlx5_0` がなく、`enp39s0` があった）。
+- FIFO の A（5個書いて、すぐに SIGINT）は、4個が入り、口ごとの数の行の2つ目の数（取りこぼし）は 1 だった（`flushed:1`）。M28 の 8 と1回目では、0 個だった。M28 の 8 でも、書いてすぐに止めたときは、全部入った回と、0 個の回があった。B〜F は、M28 の 8 と同じ動きだった（かかった時間と、ファイルのバイト数は、少し違う）。
+- FIFO のログでも、`Packets captured` の行の前に `\r` があった（計測のスクリプトが、`\r` を `\\r` にして出した）。ループバックの取り方のログでは、GitHub の表示で、その行の前が空の行になっていた。
 
 ## M30 リグレッションのテストのための実測（0.2.0 の写しとの比べ方）
 
@@ -2478,7 +2534,6 @@ CI の最初の実行（M20）で確かめたことは、この表から外し�
 | Windows で、口が多い PC（Hyper-V、VPN、WSL）の一覧が、8,000 文字に収まるか | 上と同じ機会に | `interfaces` の結果の大きさと `omitted` を見る |
 | Windows の Npcap で、`rpcap://` の名前が、一覧に出るか（出ると、ほかの機器の口を選べることになる）。Ubuntu の libpcap は、受け付けなかった（M28） | 上と同じ機会に | `interfaces` の結果に、`rpcap://` で始まる名前がないかを見る |
 | 作業フォルダが FAT32 や exFAT のときに、止まった理由の見分け（ログの更新時刻）がずれないか | 必要になったとき | USB メモリの上の作業フォルダで、`--duration 5` で取り、`reason` を見る |
-| GitHub の Linux のマシンで、`setcap` の後に、ループバックで取れるか。CI の一時的な計測は、その前で止まった（M29 の CI の計測） | 0.3.0 の CI の最初の実行 | CI の「dumpcap に取る権限を付ける（Linux）」の後の、`LoopbackCaptureTest` の手順の結果を見る。一時的な計測の手順は、M29 に結果を書いたので、消す |
 | Windows で、Npcap の本物の口から取ったときに、Ctrl+Break や `-a duration` の後で、dumpcap のプロセスが終わるか。パイプから取ったときは、書く側が開いている間、終わらなかった（M29 の CI の計測） | Npcap を入れた Windows の PC で、手で | ループバックの口で `start` し、`stop` と、`--duration 5` の後に、`Get-Process dumpcap` で見る。終わらなくても、結果は変わらない（設計書の 6章の「取っている」）。残ったプロセスをどうするかを、そのときに決める |
 | リグレッションのテストの、Windows でかかる時間（M30 の見込みは、Linux から推し量ったもの） | 0.3.0 の CI の最初の実行 | CI の「スキルのテスト」の時間を、0.2.0 のときと比べる |
 | 0.3.0 の CI の最初の実行（Linux の `setcap` とループバックのテスト、Windows の F20、パイプのテスト、リグレッションのテストの時間） | 0.3.0 のテストを書いた後 | CI の結果を、この文書に足す。リグレッションのテストで延びた時間を、M30 の見込みと比べる |
