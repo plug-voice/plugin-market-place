@@ -5,7 +5,7 @@ tshark や CLI の版を上げたら、ここを確かめ直す。
 
 ## 確かめた環境
 
-M20 より前の節は、次の環境で確かめた。M20 は、GitHub の CI のマシン（Windows と Linux）で確かめた。M21、M22、M24、M25 は、AI を動かす試験である。M26 は、そのうちの試験5だけを、繰り返した確かめである。M23 は、CI での確かめの続きである。環境は、それぞれの節に書いてある。M19 より前の節は、2026-12-07 に確かめた。ただし、M3、M4、M9、M12、M14 には、2026-12-08 に足した実測がある。足したところに、日付を書いてある。
+M20 より前の節は、次の環境で確かめた。M20 は、GitHub の CI のマシン（Windows と Linux）で確かめた。M21、M22、M24、M25 は、AI を動かす試験である。M26 は、そのうちの試験5だけを、繰り返した確かめである。M23 は、CI での確かめの続きである。環境は、それぞれの節に書いてある。M19 より前の節は、2026-12-07 に確かめた。ただし、M3、M4、M9、M12、M14 には、2026-12-08 に足した実測がある。足したところに、日付を書いてある。M28 と M30 は、0.3.0 のキャプチャを取る操作のために、2026-12-13 に、この表と同じ形の環境（Ubuntu 24.04、Python 3.13.18、uv 0.11.32、tshark と dumpcap 4.2.2）で確かめた。M29 は、Windows のことを、ソースコードと文書を読んで分かったことで、Windows では動かしていない。
 
 | 項目 | 値 |
 | --- | --- |
@@ -16,6 +16,7 @@ M20 より前の節は、次の環境で確かめた。M20 は、GitHub の CI �
 | uv | 0.11.32 |
 | Claude Code | 2.1.337（M16 だけで使った） |
 | 同梱の道具 | editcap と capinfos（Ubuntu のパッケージ wireshark-common。tshark のパッケージと一緒に入る） |
+| dumpcap | Dumpcap (Wireshark) 4.2.2（同じ wireshark-common のパッケージ。取る権限は付いていない。M28 と M30 で使った） |
 
 | 節 | 中身 | 確かめた日 | tshark と OS |
 | --- | --- | --- | --- |
@@ -46,6 +47,9 @@ M20 より前の節は、次の環境で確かめた。M20 は、GitHub の CI �
 | M25 | AI を動かす試験（Claude Code。4回目） | 2026-12-08 | Claude Code 2.1.339、tshark 4.2.2、Ubuntu 24.04.5 |
 | M26 | 試験5だけを繰り返した確かめ（「[passage omitted]」） | 2026-12-08 | Claude Code 2.1.339、tshark 4.2.2、Ubuntu 24.04.5 |
 | M27 | Wireshark に入れてある Lua と、報告の形の指定（0.2.0） | 2026-12-09 | Claude Code 2.1.340、tshark 4.2.2、Ubuntu 24.04.5。CI は、4.6.10 の Windows と、4.2.2 の Ubuntu |
+| M28 | dumpcap（Linux）：取る口の一覧、取り始めと止め方、誤り、権限、パイプ、パケットの数え方 | 2026-12-13 | dumpcap 4.2.2（一部は 4.4.19）、Ubuntu 24.04.5。root と、root でないユーザーと、`unshare -U`。コマンドをまたぐ確かめは、Claude Code 2.1.42（クラウドの Linux） |
+| M29 | dumpcap（Windows）：ソースと文書を読んで分かったこと | 2026-12-13 | Wireshark のソース 4.2.14、4.4.20、4.6.10、5.0.0 を読んだ。Windows では動かしていない。CI の計測の結果は、あとで足す |
+| M30 | リグレッションのテストのための実測（0.2.0 の写しとの比べ方） | 2026-12-13 | tshark 4.2.2、Ubuntu 24.04.5。root と `unshare -U`。Python 3.13.18、uv 0.11.32 |
 
 ## コマンドの書き方
 
@@ -1710,7 +1714,7 @@ M22 からの、試験5の 39 回（この確かめの 24 回を含む）を合�
 
 ## M27 Wireshark に入れてある Lua と、報告の形の指定（0.2.0）
 
-利用者が、0.1.0 を Windows で使った。動いた。ただし、Wireshark のプラグインのフォルダに入れてある Lua ディセクタを `--lua` で渡すと、読み込みの失敗になった。利用者は、報告の形を自分で指定したいとも伝えた。それで、0.2.0 で、3つを変えた（仕様書の 14章）。
+利用者が、0.1.0 を Windows で使った。動いた。ただし、Wireshark のプラグインのフォルダに入れてある Lua ディセクタを `--lua` で渡すと、読み込みの失敗になった。利用者は、報告の形を自分で指定したいとも伝えた。それで、0.2.0 で、3つを変えた（仕様書の 15章）。
 
 ### 失敗の再現（Linux、tshark 4.2.2）
 
@@ -1744,9 +1748,679 @@ M22 からの、試験5の 39 回（この確かめの 24 回を含む）を合�
 - `note` の中のファイルの名前は、長いと、初めが `...` に縮む。tshark のメッセージが、そう書くからである。
 - GitHub Copilot CLI では、動かしていない。
 
+## M28 dumpcap（Linux）：取る口の一覧、取り始めと止め方、誤り、権限、パイプ、パケットの数え方
+
+0.3.0 のキャプチャを取る操作（仕様書の 13章）のために、2026-12-13 に、Linux のコンテナで確かめた。リポジトリのファイルは変えずに、一時フォルダで動かした。
+
+### 環境
+
+```text
+$ dumpcap --version | head -1
+Dumpcap (Wireshark) 4.2.2 (Git v4.2.2 packaged as 4.2.2-1.1build3).
+$ getcap /usr/bin/dumpcap          # 何も出ない。取る権限（capability）は付いていない
+$ debconf-show wireshark-common | grep setuid
+* wireshark-common/install-setuid: false
+$ getent group wireshark           # 何も出ない。wireshark のグループはない
+$ cat /proc/sys/kernel/pid_max
+32768
+```
+
+- プロセスの番号は、32768 まで使われ、その後は、小さい番号から使い回される。記録が古いと、番号が、関係のないプロセスを指すことがある。
+- Ubuntu のパッケージを、何も尋ねずに入れた状態である。dumpcap に、取る権限は付いていない。
+- root で動かした。root でないユーザー（取る権限なし）と、`unshare -U` でも動かした。どれで動かしたかは、それぞれに書いた。
+- ループバックの口（`lo`）にも、ほかのプログラムの通信が流れていた。取る条件なしで 2 秒取ると、137 個と 141 個のパケットが入った回と、0 個の回があった。数を数える確かめは、どれも、テスト用の UDP の番号に絞る取る条件を付けた。
+- この PC には、IPv6 がない。IPv6 のアドレスの出方は、見ていない。
+- dumpcap 4.4.19 は、Debian のパッケージ（`wireshark-common` と `libwsutil16` の 4.4.19-0+deb13u1）を、入れずに展開して動かした（`LD_LIBRARY_PATH` で、展開したライブラリを使う）。
+
+### 1. 取る口の一覧（`dumpcap -D -M`）
+
+```text
+$ dumpcap -D -M | cat -A
+1. eth0^I^I^I0^I192.0.2.2^Inetwork^I$
+2. any^I^I^I0^I^Inetwork^I$
+3. lo^I^ILoopback^I0^I127.0.0.1^Iloopback^I$
+4. ifb0^I^I^I0^I^Inetwork^I$
+5. ifb1^I^I^I0^I^Inetwork^I$
+6. bluetooth-monitor^I^I^I4^I^Inetwork^I$
+7. nflog^I^I^I0^I^Inetwork^I$
+8. nfqueue^I^I^I0^I^Inetwork^I$
+9. dbus-system^I^I^I0^I^Inetwork^I$
+10. dbus-session^I^I^I0^I^Inetwork^I$
+exit=0
+```
+
+- 4.2.2 の形は、`番号. ` の後ろに、タブで区切った7つの項目がある。名前、機器の説明、別名、口の種類の数、アドレス（`,` で区切る）、`loopback` か `network`、extcap の場所である。行の終わりは `\n` である。標準エラー出力は、空だった。3〜4 ミリ秒で終わった。
+- `-M` を付けない `dumpcap -D` は、`3. lo (Loopback)` の形で、アドレスと、ループバックかどうかが出ない。
+- root でないユーザー（取る権限なし）でも、同じ一覧が出た（終了コード 0）。一覧が出ても、取れるとは限らない。
+- 口の種類の数は、dbus の口でも 0 だった。種類では、口を選り分けられない。
+- 別のアドレスを足した口（`lo:wsa`）は、別の口として出た。1つの口に、いくつもアドレスが並ぶ形（`,` で区切る形）は、見られなかった。
+- `any` で取ると、全部の口をまとめて取る。5個の UDP を送ると、5個入り、リンクの種類は `linux-sll` だった。
+
+dumpcap 4.4.19 の形：
+
+```text
+$ dumpcap(4.4.19) -D -M | cat -A
+[{"eth0":{"friendly_name":null,"vendor_description":null,"type":0,"addrs":["192.0.2.2"],"loopback":false,"extcap":""}},{"any":{…}},{"lo":{"friendly_name":"Loopback",…,"loopback":true,…}},…]$
+rc=0
+$ dumpcap(4.4.19) -D -M | tail -c 12 | od -c | head -1
+0000000   t   c   a   p   "   :   "   "   }   }   ]  \n
+```
+
+- JSON の1行で、終わりに `\n` が1つだけある。ない別名と説明は、`null` である。`addrs` は並び、`type` は数、`loopback` は真偽値である。
+- root でないユーザーでも、同じ JSON が出た（終了コード 0）。`-D` の出力は、4.2.2 と同じ10行だった。
+
+### 2. 取り始めたことの見分け方
+
+```text
+$ dumpcap -q -i lo -f 'udp port 50001' -w <ファイル>      # 標準エラー出力を、ファイルに書かせた
+Capturing on 'Loopback: lo'
+File: <ファイル>
+\rPackets captured: 8
+Packets received/dropped on interface 'Loopback: lo': 8/0 (pcap:0/dumpcap:0/flushed:0/ps_ifdrop:0) (100.0%)
+```
+
+- `Capturing on` の行は、動かしてから 2.8〜5.8 ミリ秒で出た。この行のすぐ後に送ったパケットは、20 回のうち 20 回とも、入らなかった。誤り（取る条件、口、権限、ファイル）も、この行の後に出る。
+- `File:` の行は、11〜34 ミリ秒で出た。この行のすぐ後に送ったパケットは、30 回のうち 30 回とも、入った。取り始めたことは、`File:` の行で分かる。
+- `-q` を付けないと、`\rPackets: N` の行が、取っている間ずっと、ログに足されていく。`-q` を付けると、上の4行だけになる。最後の数の行は、`\r` で始まる。
+- dumpcap 4.4.19 でも、`-q` のときの4行は同じだった。`-Q` を付けると、標準エラー出力は、まったく空になった（`File:` の行も出ない）。
+- `File:` の行には、`-w` に渡した場所が、そのまま出る（相対の場所なら、相対のまま）。日本語と空白のある場所も、UTF-8 のバイトのまま出た。
+- 何も指定しないと、pcapng の形で書く。dumpcap が作ったファイルの権限は、0600 だった（root でも、root でないユーザーでも）。
+- 先に `open(場所, "xb")` で空のファイルを作ってから（umask 022）、dumpcap に渡すと、ファイルは 0644 のままだった。dumpcap は、作り直さずに中身を消して書くからである。`os.open(場所, O_CREAT | O_EXCL | O_WRONLY, 0o600)` で作ると、0600 のままだった。
+- `-w` のファイルが既にあると、何も知らせずに上書きした（終了コード 0）。`-w` を付けないと、`/tmp/wireshark_<口>XXXXXX.pcapng` に書いた。
+
+取り始めた Python が終わった後：
+
+```text
+$ bash -c "python3 -B starter.py a.pcapng a.log a.pid -f 'udp port 50013'"     # Popen(..., start_new_session=True) で動かし、File: を待って終わる
+{"pid": 10981, "state": "running", "ready_s": 0.021, "starter_pid": 10980}
+（1 秒後）
+  PID  PPID  PGID   SID STAT COMMAND
+10981     1 10981 10981 Ss   dumpcap -q -f udp port 50013 -i lo -w a.pcapng
+```
+
+- 取り始めた Python が終わっても、dumpcap は動き続けた。親は PID 1 になり、自分のセッションにいる。
+- `start_new_session=True` を付けないと、取り始めた側のプロセスのグループに送った SIGINT（端末の Ctrl+C と同じ）で、dumpcap も止まった。付けると、止まらなかった。
+
+Claude Code（クラウドの Linux。コマンドの環境の `CLAUDE_CODE_VERSION` は 2.1.42）で、コマンドをまたいで動き続けるか：
+
+```text
+（1つ目のコマンド）標準出力と標準エラー出力を受け取る親から、uv run --no-project --no-config で、取り始める小さな Python を動かした
+uv run returned after 0.268s rc=0
+stdout: {"pid": 24035, "ready_s": 0.031, "starttime": "658030", "start_pid": 24034}
+（2つ目のコマンド）
+  PID  PPID  PGID   SID STAT     ELAPSED COMMAND
+24035     1 24035 24035 Ss         00:03 dumpcap -i lo -f udp port 50991 -a duration:120 -a filesize:1000 -q -w <ファイル>
+（7 個の UDP を送った）
+（3つ目のコマンド）同じプロセスかを確かめ、0.5 秒待って、SIGINT
+identity before: ours
+after SIGINT: zombie at 0.038s
+Packets captured: 7        （capinfos -c -M も 7。ファイルの権限は 0600）
+```
+
+- 取り始めたコマンドが終わった後も、dumpcap は、次のコマンドの間、動き続けた。3つ目のコマンドで止められた。
+- コマンドの環境には、`CLAUDECODE=1` などがあった。CLI を起動したフォルダを指す変数は、なかった。コマンドは、1回ごとに、新しいセッション（`SID` が自分の `PID`）で動いた。
+- 確かめたのは、1つの返事の中のコマンドの間だけである。返事の終わり、CLI を閉じたとき、Windows と GitHub Copilot CLI は、確かめていない（計測の計画）。
+
+### 3. 自動で止まる
+
+```text
+$ dumpcap -q -i lo -f 'udp port 50005' -a duration:2 -w <ファイル>     # 10 ミリ秒ごとに UDP を送り続けた。3回
+  File: の行から 2.275 秒、2.272 秒、2.274 秒で終わった（rc=0）。取れたのは、File: から 2 秒までに送ったパケット
+$ dumpcap -q -i lo -a duration:0 -w <ファイル>        # exit=0。0.281 秒で終わった
+$ dumpcap -q -i lo -a duration:abc -w <ファイル>      # exit=0。0.284 秒で終わった
+$ dumpcap -q -i lo -a duration:-1 -w <ファイル>       # exit=1
+dumpcap: The specified autostop duration "-1" is a negative number
+$ dumpcap -q -i lo -a filesize:0 -w <ファイル>        # exit=1
+dumpcap: The specified autostop filesize is zero
+```
+
+- 長さで止まるとき、取るのは、`File:` の行から、頼んだ長さまでである。dumpcap は、その 0.27〜0.32 秒後に終わる（通信がないときは、0.03〜0.05 秒後）。長さの終わりの 50 ミリ秒前に届いたパケットまでは、入った。
+- `duration:0` と `duration:abc` は、断られない。dumpcap 4.4.19 でも同じだった。1〜600 秒の確かめは、スクリプトがする。
+- `filesize` の単位は、1,000 バイトである。`filesize:100` で 100,464 バイト、`1000` で 1,001,076 バイト、`3000` で 3,000,284 バイトのファイルになった（上限を、パケット1個分より少なく超えて止まる）。
+- `duration:3` と `filesize:200` を両方渡すと、先に届いたほうで止まった。どちらで止まっても、終了コード（0）と、ログの文は同じだった。`--log-level info` を付けても、止まった理由は出なかった。
+- `-a duration:600 -a filesize:100000` は、受け付けられた。
+
+### 4. 止める指示
+
+```text
+（20 個の UDP を送り、0.6 秒待ってから、シグナルを送った）
+SIGINT:  returncode=0   ログの終わりに \rPackets captured: 20 と received/dropped の行。ファイルは 5,916 バイト
+SIGTERM: returncode=0   同じ
+SIGHUP:  returncode=0   同じ
+SIGKILL: returncode=-9  ログは Capturing on と File: の2行だけ。ファイルは 5,808 バイト。capinfos も tshark も、20 個を読めた
+```
+
+- SIGINT、SIGTERM、SIGHUP では、きれいに閉じる。ファイルの終わりに、口ごとの数のブロック（ISB。108 バイト）が付く。SIGKILL では、数の行も、このブロックもない。
+- 通信がない口でも、SIGINT から 18〜42 ミリ秒で終わった。止めるのに、パケットは要らない。
+- 止める直前に届いたパケットは、落ちる。止める前に待った時間ごとに、10 個のうち入った数（10 回ずつ）：0 ミリ秒は、10 回とも 0。100 ミリ秒は、3 回だけ 10。200 ミリ秒は、6 回だけ 10。250 ミリ秒以上は、10 回とも 10。落ちたパケットは、dumpcap の数にも入らず、取りこぼしとしても出なかった。長さで止まるときは、落ちなかった。
+- 動かしてから 2.5〜3 ミリ秒（`Capturing on` より前）に送った SIGINT は、82 回のうち 3 回、効かなかった。dumpcap は、取り続けた。2回目の SIGINT で止まった。`File:` の行の後に送ったときは、効かなかったことはない。
+- 終わった dumpcap は、親が片付けるまで、`Z` の状態で残る。そのとき、`/proc/<番号>/stat` の状態は `Z`、`cmdline` は空で、`kill(番号, 0)` は誤りにならない。親が PID 1 のときは、このコンテナでは、1.2 秒ほどで片付いた。
+- 同じプロセスかの確かめには、`/proc/<番号>/stat` の22番目の項目（動き始めた時刻）と、`cmdline` の `-w` の後ろの場所を使える。`/proc/<番号>/exe` は、権限を付けた dumpcap を root でないユーザーが動かすと、読めなかった。
+
+### 5. 強制的に止めたときと、パケットの数え方
+
+```text
+（取り始め、ふつうの量の通信を送り、0.6 秒待って SIGINT。5回）
+dumpcap の Packets captured = capinfos -c -M = tshark で読んだ数：3090、4200、5430、6570、7600
+（大量の通信。-B 1）
+Packets captured: 20326
+Packets received/dropped on interface 'Loopback: lo': 20326/260 (pcap:260/dumpcap:0/flushed:0/ps_ifdrop:0) (98.7%)
+```
+
+- きれいに止めたときは、3つの数が、どの回でも同じだった。取りこぼしは、`received/dropped` の行に出る。
+
+通信が続いている間に SIGKILL（`-a duration:10 -a filesize:30000`。1,000 バイトの UDP を 20 個送って 1 ミリ秒休む、を繰り返した。0.3〜0.63 秒後に SIGKILL）：
+
+```text
+trial 0: size=5390500 capinfos rc=1 count=5009 cut_short=True | tshark -q rc=2 | overview exit=2 ok=False
+trial 1〜9: どれも同じ（capinfos rc=1、tshark rc=2、overview exit=2）
+overview の message：キャプチャを最後まで読めませんでした。途中で切れているか、壊れています。結果は返しません。…
+```
+
+- 10 回とも、ファイルの最後が、ブロックの途中で切れた。0.2.0 の `overview` は、F11（終了コード 2）を返した。上の SIGKILL の確かめで読めたのは、パケットが 20 個で、止める前に 0.6 秒、通信がなかったからである。
+
+ブロックの長さをたどって、パケットのブロック（拡張パケットのブロック 6、単純なパケットのブロック 3、古いパケットのブロック 2）を数える、標準ライブラリだけの小さなプログラムで数えた：
+
+```text
+k0.pcapng 5009 cut at byte 5389972 of 5390500
+k5.pcapng 7903 cut at byte 8503916 of 8504068
+k9.pcapng 10447 cut at byte 11241260 of 11242036
+c1.pcapng 7 complete
+capinfos -c -M：5009、7903、10447、7
+```
+
+- 切れたファイルでも、きれいに閉じたファイルでも、capinfos と同じ数になった。切れた位置も分かる。
+
+止まった理由の見分けに使える時刻（ext4）：
+
+```text
+duration2: File: から 2.036 秒で終わった。ログの更新時刻は File: +2.002 秒
+sigint1:   1 秒後に SIGINT。File: から 1.019 秒で終わった。ログの更新時刻は File: +0.997 秒
+ISB の時刻：duration2 は isb_endtime - isb_starttime = 2.003 秒。sigint1 は 1.002 秒
+```
+
+- ログのファイルの更新時刻は、dumpcap が終わったのが見える時刻の、0.03 秒ほど前だった。
+- SIGKILL で止めたときと、パイプから取ったときは、ISB がない。
+
+### 6. 誤り
+
+```text
+$ dumpcap -q -i lo -f 'udp prt 53' -w <ファイル>         # exit=1。0.041 秒
+Capturing on 'Loopback: lo'
+dumpcap: Invalid capture filter "udp prt 53" for interface 'lo'.
+
+That string isn't a valid capture filter (can't parse filter expression: syntax error).
+See the User's Guide for a description of the capture filter syntax.
+$ dumpcap -q -i lo -f 'udp.port == 53' -w <ファイル>     # exit=1。表示フィルタの書き方も、同じ文で断られた
+$ dumpcap -q -i nosuch0 -w <ファイル>                    # exit=1
+Capturing on 'nosuch0'
+dumpcap: There is no device named "nosuch0".
+(No such device exists)
+$ dumpcap -q -i 99 -w <ファイル>                         # exit=1
+dumpcap: There is no interface with that adapter index
+$ dumpcap -q -i bluetooth-monitor -w <ファイル>          # exit=1
+dumpcap: The capture session could not be initiated on capture device "bluetooth-monitor".
+(Can't create raw socket: Address family not supported by protocol)
+Please check that you have the proper interface or pipe specified.
+$ dumpcap -q -i lo -w <ないフォルダ>/x.pcapng             # exit=1
+dumpcap: The file to which the capture would be saved ("…/x.pcapng") could not be opened: No such file or directory.
+```
+
+- どの誤りも、終了コード 1 で、71 ミリ秒以内に返った。ファイルは、作られなかった。文は、`Capturing on` の行の後に出て、1行目は `dumpcap: ` で始まる。
+- dumpcap 4.4.19 でも、取る条件の誤りと、ない口の文は、同じだった。
+- `dumpcap -d`（取る条件を、取らずに確かめる指定）は、誤りがあっても、終了コード 0 で終わった。取る権限も要る。
+
+### 7. `-i` が受け付けるもの
+
+```text
+$ dumpcap -i TCP@127.0.0.1:33329 -a duration:2 -q -w <ファイル>     # この PC の中の TCP のサーバーが、pcap の見出しと6個のパケットを送った
+  rc=0。Packets captured: 6
+$ dumpcap -i <AF_UNIX のソケット> -a duration:2 -q -w <ファイル>      # rc=0。Packets captured: 3
+$ dumpcap -i rpcap://127.0.0.1/lo -a duration:2 -q -w <ファイル>    # rc=1。There is no device named "rpcap://127.0.0.1/lo".
+$ dumpcap -i randpkt -a duration:2 -q -w <ファイル>                 # rc=1。There is no device named "randpkt".
+$ dumpcap -i - -a duration:2 -q -w <ファイル>                       # rc=1。End of file on pipe magic during open.
+$ dumpcap -i <ふつうのファイル> -a duration:2 -q -w <ファイル>        # rc=1。… is neither an interface nor a socket nor a pipe.
+$ dumpcap -i any -f 'udp port 50994' -a duration:2 -q -w <ファイル>  # rc=0
+```
+
+- `TCP@ホスト:番号` を渡すと、そのホストが送るキャプチャを、そのまま取った。ほかの機器のキャプチャを取ることになる。ソケットと、パイプも取った。Ubuntu の libpcap は、`rpcap://` を受け付けなかった。
+
+### 8. 名前付きパイプ（FIFO）から取る
+
+テストが FIFO を作り、pcap の見出し（リンクの種類 1）と、74 バイトのイーサネットのフレームを書いた。root、root でないユーザー（取る権限なし）、`unshare -U` で、同じ結果だった。
+
+```text
+A 書く側がいない：1.5 秒待っても、File: の行は出ない
+A 書く側が開いたが、見出しを書かない：1.5 秒待っても、File: の行は出ない
+A 見出しを書いた：その 0.002 秒後に File: の行
+A 5個書いて、すぐに SIGINT：rc=0、入ったのは 0 個
+B 1 秒何も書かずに SIGINT：rc=0、3個のうち3個
+C -a duration:2、何も書かない：File: から 2.023 秒で終わった（rc=0）
+D -a filesize:50：50,592 バイトで止まった（rc=0）。48 個入った。書く側は BrokenPipeError を受けた
+E 書く側が閉じた：その 0.001 秒後に終わった（rc=0）。4個のうち4個。ログは、止める指示で止めたときと同じ形
+F -f 'udp port 1'（UDP は書いていない）：4個のうち4個が入った
+```
+
+止める直前に書いたパケット（10 個。10 回ずつ）：
+
+```text
+pipe: wait_before_SIGINT=0ms captured_of_10=[10, 0, 10, 0, 10, 10, 0, 0, 0, 10]
+pipe: wait_before_SIGINT=20ms captured_of_10=[10, 10, 10, 10, 10, 10, 10, 10, 10, 10]
+（50、100、150、200、250、300、500 ミリ秒も、10 回とも 10）
+```
+
+見出しが届く前に SIGINT を送ったとき：
+
+```text
+exited rc=1 after 0.001s; log=b"Capturing on '…/w.fifo'\ndumpcap: Unexpected error from select: Interrupted system call.\n"; file exists=False
+```
+
+- パイプから取るのに、取る権限は要らなかった。
+- `File:` の行は、見出しが届いてから出る。見出しが届くまでは、`-a duration` の時間も、数え始めない。
+- パイプでは、取る条件は、黙って無視された。
+- 最後に書いてから 20 ミリ秒以上待てば、どの回も、全部入った。
+
+### 9. 取る権限（root でないユーザー）
+
+```text
+$ su tester -s /bin/sh -c 'dumpcap -q -i lo -w <ファイル>'      # exit=1。0.011 秒
+Capturing on 'Loopback: lo'
+dumpcap: You do not have permission to capture on device "lo".
+(socket: Operation not permitted)
+Please check to make sure you have sufficient permissions.
+
+On Debian and Debian derivatives such as Ubuntu, if you have installed Wireshark from a package, try running
+
+    sudo dpkg-reconfigure wireshark-common
+…（wireshark のグループに入る方法と、setcap の方法が続く）
+$ su tester -s /bin/sh -c 'dumpcap -q -i nosuch0 -w <ファイル>'                  # 同じ権限の文（ない口の文ではない）
+$ su tester -s /bin/sh -c "dumpcap -q -i lo -f 'udp prt 53' -w <ファイル>"       # 同じ権限の文（取る条件の文ではない）
+$ setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap
+$ su tester -c "dumpcap -q -i lo -f 'udp port 50017' -a duration:2 -w -" > t.pcapng 2> t.log    # 12 個の UDP を送った
+exit=0。Packets captured: 12
+$ setcap -r /usr/bin/dumpcap          # 確かめた後に、元に戻した
+```
+
+- 取る権限がないと、ない口も、取る条件の誤りも、権限の文になった。dumpcap 4.4.19 でも、権限の文は同じだった。
+- `setcap` の後は、root でないユーザーが、ループバックで取れた。そのユーザーが作ったファイルの権限も、0600 だった。
+
+### 10. 調べる操作で、取ったキャプチャを読む
+
+```text
+（lo で、5個の UDP と、1つの TCP の接続を取り、SIGINT で止めた。Packets captured: 15）
+$ uv run --no-project --no-config wireshark_analysis.py overview <ファイル>     # exit=0。link_types は ["eth"]
+pairs: 127.0.0.1 と 127.0.0.1 の1組。a_to_b 15、b_to_a 0
+```
+
+- 0.2.0 の調べる操作は、dumpcap が取ったファイルを、そのまま読めた。
+- 送り手と受け手のアドレスが同じなので、全部のパケットが `a_to_b` に数えられた。
+
+リンクの種類が `null` のループバックのキャプチャ（Npcap のループバックと同じ形。4個のパケットで、両方の向きがある。テストで作った）：
+
+```text
+$ python3 -B wireshark_analysis.py overview null_loopback.pcap
+{"ok": true, "message": "概観です。", "packets": 4, "duration_seconds": 0.003, "link_types": ["null"], …}
+exit=0
+$ python3 -B wireshark_analysis.py list null_loopback.pcap --limit 2
+… "rows": [[1, 0.0, "127.0.0.1", "127.0.0.1", "UDP", 38, "50997 → 50998 Len=6"], [2, 0.001, "127.0.0.1", "127.0.0.1", "UDP", 38, "50998 → 50997 Len=6"]]
+```
+
+- 両方の向きのパケットがあるのに、`b_to_a` は 0 だった。`first-look.md` の「片方向しか入っていない」の読み方に当たってしまう。
+
+取っている途中のファイル：
+
+- 通信が少ないときは、tshark も capinfos も 0.2.0 の `overview` も、終了コード 0 で、そこまでの数を返した。途中のものだとは分からない。
+- 通信が多いときは、`appears to have been cut short in the middle of a packet` で失敗した（tshark は 2、capinfos は 1）。
+- ファイルを見るだけでは、取っている途中かどうかは分からない。
+
+### 11. スクリプトの環境変数での dumpcap
+
+```text
+$ env WIRESHARK_CONFIG_DIR=<ないフォルダ> HOME=<ないフォルダ> dumpcap -D -M          # rc=0。10行。標準エラー出力は空
+$ env WIRESHARK_CONFIG_DIR=<ないフォルダ> HOME=<ないフォルダ> dumpcap -i lo -f 'udp port 50996' -a duration:1 -q -w <ファイル>    # rc=0
+$ ls -ld <ないフォルダ>                                                                # ない（作られなかった）
+```
+
+- root でないユーザーでも、同じだった。
+
+### 12. 同じプロセスの中で取り始めたときの警告
+
+```text
+（unittest の中で、長く動く子のプロセスを Popen で動かして返る関数を、標準エラー出力を受け取りながら呼んだ）
+test_plain ... plain  stderr: '…subprocess.py:1141: ResourceWarning: subprocess 24918 is still running\n …'
+test_quiet ... quiet  stderr: ''          # 動かした後に、Popen のものの returncode を 0 にしたとき
+```
+
+### 13. Git Bash（MSYS2）が、新しい引数を書き換えるか
+
+M19 と同じ方法で、MSYS2 のランタイム（3.6.4）の書き換えのコードを、Linux でコンパイルして動かした。M19 の表の行は、同じ結果になった。次の値は、どれも、書き換えられなかった。
+
+```text
+\Device\NPF_{4D36E972-E325-11CE-BFC1-08002BE10318}
+\Device\NPF_Loopback
+\\.\pipe\wsa-test
+host 10.0.0.2 and tcp port 1883
+net 10.0.0.0/8 and not port 22
+tcp[13] & 2 != 0
+ether host 02:00:0a:00:00:02
+ip6 net fe80::/10
+D:\work\wireshark-captures\capture-20261213-093000.pcapng
+イーサネット 2
+```
+
+- bash が、囲まない `\` を落とすことと、PowerShell での `{}` と `&` の扱いは、確かめていない。
+
+### 14. 確かめている途中の事故
+
+- 間を空けずに UDP を送り続け、`-a filesize` を渡さずに取ったところ、3 分ほどで、ファイルが 42 GB ほどになった（ループバックで、毎秒 200 MB ほど）。すぐに止めて、消した。テストの書く側は、数を決め、間を空けて書く。大きさの上限は、いつも渡す。
+
+### 片付け
+
+- `setcap -r` で、dumpcap の権限を元に戻した。root でないユーザーは、また権限の誤りになった。
+- 作ったファイルは、消した。動かした dumpcap は、全部止めた。
+
+## M29 dumpcap（Windows）：ソースと文書を読んで分かったこと
+
+1〜10 は、実測ではない。2026-12-13 に、ソースコードと文書を読んで、予測したことである。この環境には、Windows の PC がない。最後の「CI の計測の結果」は、CI の Windows のマシンで、実際に動かした結果である。予測と違うところは、結果のほうを正しいとする。
+
+- 読んだもの：Wireshark のソース（タグ `v4.2.14`、`v4.4.20`、`v4.6.10`、`v5.0.0`）。CPython の `Modules/posixmodule.c`（3.10〜3.14）。libuv の `src/win/process.c`。GitHub Actions の runner と runner-images。Npcap の文書。Claude Code と GitHub Copilot CLI の文書と変更の記録。
+- 行の番号は、とくに書かなければ、4.2.14 のものである。
+- CI の Windows のマシンで、一時的な計測を動かした（`tests/probe/` と、CI の「計測：」で始まる手順。設計書の 9.6）。結果は、この節の最後にある。結果がこの節と違うところは、結果のほうを正しいとし、設計書を直した。
+
+### 1. Npcap がないとき
+
+- dumpcap は、動き始めに `wpcap.dll` を読み込もうとする。読み込めなくても、止まらない。探す順は、`dumpcap.exe` のフォルダ、`%SystemRoot%\System32\Npcap`、System のフォルダである（`wsutil/file_util.c:583-623`）。Npcap は、`%SystemRoot%\System32\Npcap` に入る（Npcap の文書）。
+- `dumpcap -D` の文（予測）：4.2 と 4.4 は `dumpcap: Unable to load Npcap or WinPcap (wpcap.dll); you will not be able to capture packets.` で始まり、`https://npcap.com/` を含む。4.6 と 5.0 は `Unable to load Npcap (wpcap.dll); …` である。終了コードは 2（5.0 は、口が1つもないときは 12）。
+- 数でない名前を `-i` に渡したときは、一覧が取れなくても、先へ進む（パイプから取れるようにするため、とソースのコメントにある。4.4.20 の `capture_opts.c:910` など）。口の名前なら、`dumpcap: The capture session could not be initiated on capture device "<名前>".` と、`(unable to load Npcap or WinPcap (wpcap.dll); can't open <名前> to capture)` の文で、終了コード 1 になる見込みである。
+- 判定には、文の全体ではなく、`wpcap.dll` か `npcap.com` を探すのがよい。文は、版で変わる。
+
+### 2. 取る口の名前と、一覧の形
+
+- 口の名前は、Npcap の `\Device\NPF_{GUID}` のままである（`capture/capture-pcap-util.c:425-509`）。別名は、Windows の口の別名（「イーサネット」「Wi-Fi」など）を、UTF-8 にしたものである。
+- ループバックの口は、`\Device\NPF_Loopback` で、いつもある。説明は `Adapter for loopback traffic capture`、リンクの種類は `null` である（Npcap の文書）。
+- `-i` は、名前のほかに、別名や、別名の前の部分（大文字と小文字を区別しない）にも合う。別の口に当たることがあるので、名前を渡すのがよい。
+- `-D -M` の形は、4.2 がタブで区切った行、4.4 からは JSON である。dumpcap の文書には、「版ごとに変わることがある」とある。Linux の 4.4.19 では、JSON の1行の終わりに `\n` があった（M28）。
+- 出力は UTF-8 で、行の終わりは `\r\n` の見込みである。
+
+### 3. 別のプロセスから、きれいに止める
+
+- dumpcap は、コンソールの Ctrl+C、Ctrl+Break、閉じる、シャットダウンの知らせを受けると、きれいに止まる（`dumpcap.c:1254-1281`、`SetConsoleCtrlHandler`）。
+- `GenerateConsoleCtrlEvent` は、同じコンソールにつながったプロセスにしか届かない。`CREATE_NEW_PROCESS_GROUP` で動かしたプロセスは、Ctrl+C を無視するので、Ctrl+Break を送る（Microsoft の文書）。
+- 別のプロセスから送るには、`FreeConsole()`、`AttachConsole(dumpcap の番号)`、`GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, dumpcap の番号)` の順に呼ぶ。GitHub Actions の runner も、この方法で止めている。
+- Python の `os.kill(番号, CTRL_BREAK_EVENT)` は、届けられないと、`TerminateProcess` で強制的に止める（3.13 までの `posixmodule.c`）。`os.kill(番号, 0)` も、Windows では Ctrl+C を送ることになる。どちらも使わず、ctypes で直接呼ぶ。
+- `TerminateProcess` で止めると、dumpcap の後片付けは動かない。ISB がなく、書き出していない分（更新の間隔の 100 ミリ秒ほど）が落ちる見込みである。
+
+### 4. プロセスの作り方と、CLI の後片付け
+
+- `CREATE_NO_WINDOW` は、見えないコンソールを作る。Ctrl+Break を送れる。`DETACHED_PROCESS` は、コンソールを作らないので、Ctrl+Break を送れない。
+- `CREATE_BREAKAWAY_FROM_JOB` は、親のジョブが、外れることを許しているときだけ使える。許していないと、`ERROR_ACCESS_DENIED` で失敗する。
+- Node で作られた CLI（libuv）は、子のプロセスを、閉じると全部止めるジョブに入れる。ただし、孫からは、ジョブに入らない設定である（`SILENT_BREAKAWAY_OK`）。
+- Claude Code の文書には、裏で動かしたコマンドは、Claude Code を閉じると片付ける、とある。変更の記録の 2.1.341 に「Windows：アプリを閉じた後も、Claude が動かしたコマンドが動き続けるのを直した」、2.1.257 に「`timeout` や `setsid` で切り離した裏のコマンドが、止めた後や終了の後も残るのを直した」とある。キャプチャの途中で CLI を閉じると、dumpcap が止められる見込みである。
+- GitHub Copilot CLI には、`COPILOT_TASK_WAIT_TIMEOUT_SECONDS`（既定 600）がある。1.0.57 で、シェルを取り消すと、プロセスの木を全部止めるようになった。1つのコマンドを何秒で止めるかは、文書からは分からなかった。
+- GitHub Actions の runner は、手順の後に、残ったプロセスを止める。手順のプロセスが終わった後も、標準出力か標準エラー出力が開いていると、5 秒後に、プロセスの木を止める。
+- Claude Code の GitHub の issue #84073（2026-08。直さないとして閉じられた）に、Windows で、Bash や PowerShell の道具が動かしたプロセスの木に、Ctrl+C が配られ、プロセスが `0xc000013a`（`STATUS_CONTROL_C_EXIT`）で落ちる、という報告がある。dumpcap を、CLI と同じコンソールやプロセスグループに置かないほうがよい（`CREATE_NEW_PROCESS_GROUP` と、自分の見えないコンソール）。
+
+### 5. 動いているかの確かめ
+
+- `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, …)` が、87 で失敗すれば、そのプロセスはない。5 なら、ある（ほかのユーザーのもの）。
+- 終わったプロセスでも、ハンドルが残っていれば、開ける。`WaitForSingleObject(ハンドル, 0)` が `WAIT_TIMEOUT` のときだけ、動いている。
+- 番号の使い回しには、`QueryFullProcessImageNameW` の名前が `dumpcap.exe` であることと、`GetProcessTimes` の作った時刻が、取り始めたときに覚えたものと同じことで備える。
+
+### 6. ファイル
+
+- dumpcap は、`-w` のファイルを、中身を消して書く（`O_TRUNC`、`O_EXCL` なし。`dumpcap.c:4025`）。既にあるファイルは、上書きされる。
+- 書いている途中のファイルは、読める見込みである（Wireshark の画面が、そうしている）。消したり、名前を変えたりすると、共有の違反（`WinError 32`）になる見込みである。
+- 記録のファイルを `os.replace` で置き換えるときに、別のプロセスがそのファイルを開いていると、失敗することがある。
+- dumpcap は、引数を UTF-16 から UTF-8 に直して受け取るので、日本語の場所も使える見込みである。
+
+### 7. パイプから取る（Npcap なし）
+
+- `\\.\pipe\<名前>` は、Npcap がなくても、取る口として受け付ける見込みである（`dumpcap.c:2059-2118`）。`\\<サーバー>\pipe\<名前>` の形も、受け付ける。
+- 開いた後は、pcap の見出しが届くまで、待ち続ける。書く側は、パイプを作ったら、すぐに見出しを書く。
+- パイプでは、取る条件を使わない（`dumpcap.c:3466`）。Linux の FIFO でも、無視された（M28）。
+
+### 8. CI の Windows のマシン
+
+- `windows-latest` には、Npcap も WinPcap も Wireshark もない（runner-images の一覧）。
+- Chocolatey の wireshark のパッケージ（4.6.10）は、何も尋ねずに入れる指定（`/S`）を使う。Wireshark の文書に、この入れ方では Npcap を入れない、とある。
+- Npcap を、何も尋ねずに入れられるのは、有償の版（OEM）だけである（Npcap の文書）。Chocolatey の npcap のパッケージは、受け付けられなかった。
+
+### 9. 版ごとの違い
+
+| 項目 | 4.2 | 4.4 | 4.6 | 5.0 |
+| --- | --- | --- | --- | --- |
+| `-Q` | ない | ある | ある | ある |
+| `-D -M` の形 | タブで区切った行 | JSON | JSON | JSON |
+| 口が1つもないときの `-D` の終了コード | 2 | 2 | 2 | 12 |
+| Npcap がないときの文 | Npcap or WinPcap | Npcap or WinPcap | Npcap | Npcap |
+| 文書の `-i` の `TCP@<ホスト>:<番号>` | ある | ある | ある | ない |
+
+- どの版でも使える組み合わせは、`-i <名前> -w <ファイル> -q -a duration:<秒> -a filesize:<kB>` である。
+
+### 10. 見張るプロセスを置くか（3つの案）
+
+取っている間、dumpcap のほかに、見張るプロセスを置くかを、ソースと文書から比べた。
+
+| 案 | 止め方 | よいところ | よくないところ |
+| --- | --- | --- | --- |
+| A：見張るプロセスと、dumpcap の隠れた指定（`-Z`） | 見張るプロセスが、パイプに書くか、パイプを閉じる | Wireshark の画面と同じ形。コンソールが要らない。見張るプロセスが止まると、dumpcap も止まる | `-Z` は文書にない指定で、4.2 と 4.4 以上で引数が違う。標準エラー出力が、機械向けの形になり、誤りの文を、自分で読み解くことになる |
+| B：見張るプロセスなし。Ctrl+Break | `stop` が、`AttachConsole` と `GenerateConsoleCtrlEvent` で送る | プロセスは dumpcap の1つだけ。dumpcap の引数は、Linux と同じ。標準エラー出力は、人が読む文のまま | 自分で止まったときの終了コードは、取れない（ログの最後の数の行で代える）。番号の使い回しには、作った時刻で備える |
+| C：見張るプロセスと、Ctrl+Break | 見張るプロセスが、dumpcap のハンドルを持ち、止める指示を受けて送る | 文書にある動きだけで済む。ハンドルを持つので、番号が使い回されない。終了コードも取れる | プロセスが2つになる。見張るプロセスが CLI に止められると、dumpcap は上限まで動く。だから、`stop` には、B の道も要る |
+
+- どの案でも、dumpcap に、`-a duration:` と `-a filesize:` を渡せば、見張るプロセスやスクリプトが止まっても、上限で必ず止まる。
+- Microsoft の Raymond Chen のブログ（The Old New Thing。2011-01-07 の、プロセスの番号がいつ使い回されるかの記事）によると、プロセスへのハンドルが1つでも開いている間は、その番号は使い回されない。
+
+### CI の計測の結果
+
+2026-12-13 に、ブランチのコミット `9e8bd6e` で、CI の一時的な計測の手順を1回動かした（GitHub Actions の実行 `49097701889`）。
+
+Windows のマシン（`windows-latest`、Windows Server 24H2。dumpcap 4.6.10。Python 3.15.2。Npcap なし。手順の Python は、ジョブに入っていた）：
+
+```text
+1. Npcap がないとき
+dumpcap -D       exit=2（0.012 秒）stderr=dumpcap: Unable to load Npcap (wpcap.dll); you will not be able to\r\ncapture packets.\r\n…https://npcap.com/…
+dumpcap -D -M    exit=2（同じ文）
+dumpcap -i \Device\NPF_Loopback …  exit=1  Capturing on '\Device\NPF_Loopback'
+                 dumpcap: The capture session could not be initiated on capture device "\Device\NPF_Loopback".
+                 (unable to load Npcap (wpcap.dll); can't open \Device\NPF_Loopback to capture) …
+dumpcap -i Ethernet …  exit=1（同じ形）
+dumpcap -i 1 …   exit=2（-D と同じ文）
+dumpcap -i \\.\pipe\（作っていない名前） …  exit=1（0.014 秒）
+                 dumpcap: The capture session on "\\.\pipe\wsa-does-not-exist" could not be started due to error on pipe open: The system cannot find the file specified.  (2).
+
+2. 名前付きパイプから取り、別の Python から Ctrl+Break で止める
+CREATE_BREAKAWAY_FROM_JOB を付けると PermissionError（winerror 5）。付けずに動かし直すと動いた。File: の行は 0.02 秒後
+取っている間のファイルを読む：読めた（先頭は pcapng の見出し）
+取っている間のファイルを os.remove：PermissionError（13。ほかのプロセスが使っている）
+止める Python：AttachConsole=1、SetConsoleCtrlHandler=1、GenerateConsoleCtrlEvent(CTRL_BREAK)=1
+dumpcap：10 秒たっても終わらない
+ログ：…File: …\r\n\rPackets captured: 10\r\nPackets received/dropped on interface '\\.\pipe\wsa-probe-a': 10/0 (…) (100.0%)
+ファイル：ブロックをたどると 10 個で、切れていない。capinfos も 10
+3. -a duration:2、パイプに何も書かない：10 秒たっても終わらない。ログには、最後の数の行がある（0 個）。ファイルは切れていない
+4. 書く側がパイプを閉じる：その 0.003 秒後に、終了コード 0 で終わった。4個のうち4個
+5. 10 個書いた後に TerminateProcess：終了コード 1。ログに、最後の数の行はない。ファイルは 10 個で、切れていない（止める前に、パイプに書いていなかった）。capinfos も tshark も読めた
+6. 記録のファイルを、ほかで読むために開いたまま os.replace：PermissionError（13）
+7. 日本語と空白のある場所（…\キャプチャ 日本語\e.pcapng）に、-w で書けた。File: の行も、その場所だった
+8. 短く終わる Python から dumpcap を動かし、別の Python から止める（スクリプトと同じ形）
+   動かした Python が終わった後も、dumpcap は動いていた（ジョブには入ったまま）
+   Ctrl+Break の後、10 秒待っても終わらない（WaitForSingleObject=258）。TerminateProcess で止めた
+   ログには、Ctrl+Break の後に書かれた、最後の数の行がある（7個。7個のうち7個）
+
+3つのシェル（PowerShell 7、Windows PowerShell 5.1、Git Bash）で、単一引用符で囲んだ次の値が、そのまま届いた
+\Device\NPF_{4D36E972-E325-11CE-BFC1-08002BE10318}、net 10.0.0.0/8 and not port 22、tcp[13] & 2 != 0、\\.\pipe\wsa-x
+
+写しの指紋：取り出したファイルの改行は \r\n だった（core.autocrlf は、C:/Program Files/Git/etc/gitconfig の設定）。\r\n を \n に直した SHA-256 は 1bea1af9…e5bb5 で、M30 と同じ
+```
+
+- Npcap がないときの dumpcap 4.6 の文は、1 の予測のとおりだった。`-D` と `-D -M` は、終了コード 2 で、標準エラー出力に `wpcap.dll` と `npcap.com` がある。口の名前を `-i` に渡すと、終了コード 1 で、`could not be initiated` と `wpcap.dll` の両方がある。
+- 名前付きパイプからは、Npcap がなくても取れた。
+- Ctrl+Break と `-a duration` で、dumpcap は、最後の数の行を書いて、ファイルを閉じた。しかし、書く側がパイプを開いている間は、プロセスが終わらなかった。書く側が閉じると、すぐに終わった。dumpcap 4.6.10 のソースでは、Windows のパイプは、別のスレッドが、待ち続ける `ReadFile` で読む（`dumpcap.c:2108`）。止まるときは、ファイルを閉じ（`:4658`）、`Packets captured` の行（`:4688`）と、口ごとの数の行（`:4712`）を書いてから、パイプを閉じる（`:4716`、`:3383` の `CloseHandle`）。この `CloseHandle` が、読んでいる途中の `ReadFile` のために、終わらないと読める。1つの Npcap の口から取るときは、この読むスレッドを使わない（`:5645` など）。本物の口で、同じことが起きるかは、確かめていない（計測の計画）。
+- 口ごとの数の行は、パイプから取ったときも出た（Linux の FIFO でも出た。下）。dumpcap のソースでは、この行は、取る口の種類によらず書かれる（4.2.14 の `dumpcap.c:4781`、4.6.10 の `:4712`）。
+- `CREATE_BREAKAWAY_FROM_JOB` は、GitHub Actions のジョブでは断られた。付けずに動かし直す形（設計書の 3.7）で動いた。
+
+GitHub の Linux のマシン（`ubuntu-24.04`。dumpcap 4.2.2。手順のユーザーは uid 1001 の `runner`）：
+
+```text
+getcap /usr/bin/dumpcap：何も出ない（取る権限は付いていない）
+dumpcap -D -M：
+1. eth0			0	10.1.0.179,fe80::20d:3aff:fef7:a1b4	network
+2. enP35504s1			0		network
+3. any			0		network
+4. lo		Loopback	0	127.0.0.1,::1	loopback
+5. docker0			0	172.17.0.1	network
+6. bluetooth-monitor … 10. dbus-session（M28 と同じ）
+11. mlx5_0			0		network
+FIFO（M28 の 8 と同じ確かめ）：A〜F は、M28 の 8 と同じ結果。どのときも、ログの最後は、Packets captured の行と、口ごとの数の行だった
+dumpcap -i lo …（setcap の前）：dumpcap: You do not have permission to capture on device "lo".
+```
+
+- 1つの口に、いくつもアドレスがあるときは、`,` で区切って並ぶ。IPv6 のアドレスも、そのまま出た。
+- 計測の手順は、`setcap` の前の、権限のない `dumpcap -i lo` が終了コード 1 で終わったところで、止まった（手順のシェルが `bash -e` だった）。だから、`setcap` の後にループバックで取れるかは、まだ分からない（計測の計画）。
+
+## M30 リグレッションのテストのための実測（0.2.0 の写しとの比べ方）
+
+0.3.0 で、調べる4つの操作の結果が変わらないことを確かめる方法（設計書の 9.4 の `test_regression.py`）を決めるために、2026-12-13 に確かめた。tshark 4.2.2、Ubuntu 24.04.5（CPU 4つ）、Python 3.13.18、uv 0.11.32。root と、`unshare -U`（root でないユーザーの扱い）で動かした。ほかの計測と同時に動いていたので、かかった時間は、15 % ほどぶれる。
+
+### 1. 0.2.0 のスクリプトの写し
+
+```text
+$ git show 4bf79e5:plugins/wireshark-analysis-kit/skills/wireshark-analysis/scripts/wireshark_analysis.py > wireshark_analysis_0_2_0.py
+$ sha256sum wireshark_analysis_0_2_0.py
+1bea1af9f9b008f0ac382175eadd895fbd9032bfbe2a3b2491eed902c37e5bb5  wireshark_analysis_0_2_0.py
+$ wc -l -c wireshark_analysis_0_2_0.py
+  554 37737 wireshark_analysis_0_2_0.py
+```
+
+- このときの作業ツリーのスクリプトと、同じ SHA-256 だった。写しの場所は、結果に出ない。
+- リポジトリにも、プラグインにも、`.gitattributes` はない。Windows で取り出すと、改行が `\r\n` になることがある（確かめていない）。だから、`\r\n` を `\n` に直してから、SHA-256 を比べる。
+
+### 2. コマンドの並び
+
+いまのテスト、SKILL.md、手引きにある、引数と組み合わせを、5つの合成のキャプチャで動かす並びを作った。テストの中で作るキャプチャ、どの失敗の例（F1、F2、F3、F7、F9〜F13、F17、F18）、利用者の設定や利用者が入れた Lua などの環境変数のもの、相対の場所、`wireshark-captures/` の中のキャプチャも入れた。
+
+```text
+cases 914 {'check': 1, 'argerror': 20, 'overview': 60, 'list': 625, 'detail': 165, 'generated': 24, 'relative': 4, 'captures-folder': 6, 'env': 9}
+（root）           exit codes: {0: 656, 2: 253}
+                    kinds: {'F1': 45, 'F10': 20, 'F11': 3, 'F12': 4, 'F13': 27, 'F17': 15, 'F18': 84, 'F2': 20, 'F3': 10, 'F7': 25, 'ok': 656}
+（unshare -U）     exit codes: {0: 724, 2: 185}
+                    kinds: {'F1': 45, 'F10': 20, 'F11': 3, 'F12': 4, 'F13': 27, 'F17': 15, 'F2': 20, 'F3': 10, 'F7': 25, 'F9': 16, 'ok': 724}
+non-empty stderr: []
+```
+
+- root では、`--lua` の 84 個が F18 になる。root でないユーザーでは、そのうち 68 個が成功し、16 個が F9 になる。Lua を読む道まで比べられるのは、root でないユーザーで動かしたときである。
+- どのときも、標準エラー出力は空だった。
+- 本物の tshark では起こせない失敗（F4〜F6、F8、F14〜F16）は、この並びに入れない。いまのテストの偽物で確かめている。
+
+### 3. 2回動かして、同じ結果になるか
+
+- いまのスクリプトを、同じ PC で2回動かすと、作業フォルダの絶対パスのほかは、1バイトも違わなかった（違ったのは、909 個のうち 54 個で、どれも場所だけ）。日時、プロセスの番号、一時ファイルの名前、プラグインの版、Python の版は、どの結果にも出なかった。
+- ただし、打ち切った結果は、場所の長さで変わる。作業フォルダの場所が 37 文字短いと、`detail big.pcap --frames 4 --hex` の `text` が 36 文字長くなった。
+- root と root でないユーザーでは、97 個が違った。84 個は F18、10 個は `--decode-as` の誤りで、root の警告の行が、`tshark_message` の 500 文字の範囲をずらしたもの、1 個は場所の長さ、2 個は、root では入れてある Lua が読まれないもの（M9）である。
+- だから、前に取った結果のファイルとは、PC をまたいで比べられない。同じ PC で、写しと、いまのスクリプトを比べる。
+
+### 4. 写しと、いまのスクリプトを比べる
+
+1つのコマンドごとに、写しと、いまのスクリプトを、同じ作業フォルダ、同じ環境変数、同じ引数で、続けて動かした。終了コード、結果の JSON、標準エラー出力を、そのまま比べた。
+
+```text
+$ differential.py --trim --jobs 4 --nonroot --allow-usage
+cases=653 runs=1306 jobs=4 nonroot=True trim=True elapsed=99.7s differing=0 files_changed=False
+$ differential.py --trim --jobs 2 --nonroot --allow-usage
+cases=653 runs=1306 jobs=2 nonroot=True trim=True elapsed=193.2s differing=0 files_changed=False
+$ differential.py --jobs 4 --nonroot --allow-usage          # 減らさない並び
+cases=910 runs=1820 jobs=4 nonroot=True trim=False elapsed=146.1s differing=0 files_changed=False
+$ differential.py --jobs 4 --allow-usage                    # root
+cases=910 runs=1820 jobs=4 nonroot=False trim=False elapsed=137.2s differing=0 files_changed=False
+```
+
+- 「減らした並び」は、手引きから拾う条件と列と Decode As を、`tcp_normal.pcap` でだけ動かすものである。その 252 個が、1つのスクリプトを順に動かす 281 秒のうち、89.7 秒を占めていた。
+- 1つのスクリプトを順に動かすと、909 個で 281 秒だった（`list` は平均 0.330 秒、`detail` は 0.274 秒、`overview` は 0.266 秒、引数の誤りは 0.040 秒）。
+- 動かす前と後で、作業フォルダとスキルのフォルダの中身は、変わらなかった。
+- CI のスキルのテストは、いま、Linux で 53〜65 秒、Windows で 83〜92 秒である（M20、M23）。減らした並びを、4つ同時に動かすと、Linux で 2 分ほど、Windows で 2.5 分ほど延びる見込みである。2つ同時なら、Linux で 3 分ほど、Windows で 5 分ほどである。Windows の数は、Linux で測った時間から推し量っただけである（計測の計画）。
+
+### 5. わざと壊したスクリプトで、見つかるか
+
+| 壊し方 | そのまま比べたとき | 違ってよいところ（F1 の使い方の文）を直してから比べたとき |
+| --- | --- | --- |
+| `LIMIT_DEFAULT = 49` | 47 個が違う | 47 個が違う |
+| 使い方の文に、4つの操作の名前を足す | 45 個が違う（どれも F1 の `message`） | 0 個 |
+| `check` の結果に、`dumpcap` の項目を足す | 2 個が違う | 2 個が違う |
+| 打ち切りの印に、空白を1つ足す | 64 個が違う | 64 個が違う |
+| `start` という操作を足す（`--interface` が要る） | 6 個が違う | 1 個が違う（並びにあった、`start` だけの例） |
+
+- 違ってよいところで隠れるのは、使い方の文と、操作の名前の並びだけだった。最初の引数が、新しい操作の名前になる例は、並びから外す。
+
+### 6. uv を通すと、どれだけ遅くなるか
+
+15 回ずつ動かした、かかった時間の真ん中の値である。
+
+| コマンド | Python で直接 | `uv run` を通す | 差 |
+| --- | --- | --- | --- |
+| 引数の誤り（tshark を動かさない） | 0.044 秒 | 0.100 秒 | 0.056 秒 |
+| `check` | 0.194 秒 | 0.218 秒 | 0.024 秒 |
+| `list` | 0.325 秒 | 0.378 秒 | 0.054 秒 |
+
+### 7. 0.2.0 は、取っている途中のキャプチャを、ふつうに調べた
+
+```text
+dumpcap pid 4561（作業フォルダの wireshark-captures/live.pcapng に、lo から取らせた）
+RUNNING  overview exit=0 {"ok": true, "packets": 20, "message": "概観です。"}
+RUNNING  list exit=0 {"ok": true, "total": 20, "returned": 2, "message": "条件に合うパケットの一覧です。"}
+RUNNING  detail exit=0 {"ok": true, "returned": 1, "not_found": [], "message": "パケットの詳細です。"}
+（止めた後は、ファイルが 108 バイト増え、同じ結果だった。ファイルの権限は 0600）
+```
+
+- 0.2.0 は、取っている途中のファイルを、成功として調べた。dumpcap は、パケットを、すぐにファイルに書いていた。REQ-911 で、0.3.0 は、ここを変える。
+
+### 8. 調べる操作は、何も作らない
+
+- どの実行（909 個を3回、910 個の比べ方を2回）でも、`wireshark-captures/` のある作業フォルダで、スキルのフォルダと作業フォルダは変わらなかった。
+- 空の作業フォルダで `check`、`overview`、`list`、`detail` を動かした後も、作業フォルダは空のままだった。
+
+### 9. テストを探すしくみ
+
+- `discover -s tests` は、`__init__.py` のない下のフォルダを、探さず、読み込みもしなかった。`tests/regression/` に、写しと、`test_sub.py` という名前のテストを置いても、`Ran 1 test`（上のフォルダのテストだけ）で `OK` だった。
+- だから、写しを `tests/regression/` に置いても、テストとして読み込まれない。逆に、テストを、プラグインのフォルダの `tests/` の下のフォルダに置くと、いまの CI の手順では探されない。
+- 写しを、スキルの `tests/regression/` に置いても、いまの構成のテスト（`scripts/` のファイルが1つ、写したスキルのフォルダの中身、文書のテストの要件の番号）は、どれも通った。0.2.0 のスクリプトにある要件の番号は、どれも、0.3.0 の仕様書にある。
+- いまのテストの全体は、root で `Ran 64 tests` `OK (skipped=5)`（63.8 秒）、`unshare -U` で `Ran 64 tests` `OK`（69.7 秒）だった。
+
+### 10. 操作が8つになったときの、F1 の文
+
+知らない操作（`capture`）を渡したときの、argparse の文の長さを数えた（Python 3.13.18）。
+
+```text
+4つの操作：argument operation: invalid choice: 'capture' (choose from 'check', 'overview', 'list', 'detail')  … 97 文字
+8つの操作：argument operation: invalid choice: 'capture' (choose from 'check', 'overview', 'list', 'detail', 'interfaces', 'start', 'stop', 'status')  … 138 文字
+```
+
+- スクリプトは、この文を 120 文字で切ってから、`message` に入れる（3.8 の `cut`）。8つの操作では、`…'interfaces', 'start',...[cut 18 chars]）。使い方：…` となり、`(choose from …)` の終わりの `)` がなくなる。5 の、`start` を足しただけの壊し方は、120 文字を超えなかったので、ここを通らなかった。
+- 0.2.0 のスクリプトを、8つの操作と、新しい使い方の文にしたもの（0.3.0 と同じ形）を作り、減らした並び（658 個。root でないユーザー）で、写しと比べた。違ってよいところの直し方を、2通り試した。
+
+```text
+直し方                                              違った数
+そのまま                                            41
+(choose from …) を、終わりの ) まで置き換える          2（["capture", "{C}/tcp_normal.pcap"] と ["capture"]）
+(choose from から、「）。使い方：」の直前までを置き換える  0
+```
+
+- 後の直し方（設計書の 9.4）で、ほかの5つの壊し方も、比べ直した。
+
+| 壊し方 | 違った数（後の直し方） |
+| --- | --- |
+| `LIMIT_DEFAULT = 49` | 52 個 |
+| 使い方の文に、4つの操作の名前を足す | 0 個 |
+| `check` の結果に、`dumpcap` の項目を足す | 2 個 |
+| 打ち切りの印に、空白を1つ足す | 33 個 |
+| `start` という操作を足す | 0 個（`start` で始まる例は、並びから外した） |
+| 8つの操作（上） | 0 個 |
+
+- 隠れるのは、使い方の文と、操作の名前の並びと、操作を足したことだけだった。ほかの3つは、見つかった。
+
 ## まだ確かめていないこと（計測の計画）
 
-次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 15章の「計測の計画」は、この節である。確かめたら、この文書に節を足す。
+次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 16章「まだ確かめていないこと」が指す「計測の計画」は、この節である。確かめたら、この文書に節を足す。
+
+仕様書の 16章の、キャプチャを取る操作の4つ（Windows の取る口の名前、2つの CLI で裏で取り続けて後から止めること、取る権限がないときの文と終了コード、CI のループバックで取ること）は、表の後ろのほうの行にある。
 
 CI の最初の実行（M20）で確かめたことは、この表から外した。Windows での動き（tshark の場所、設定と Lua の場所、文字コード、終了コード、空白と日本語のある場所、3つのシェル、時間切れ）と、tshark 4.6 での動きである。CI は、Windows（Chocolatey で入る、そのときの最新の Wireshark）と、Linux（Ubuntu 24.04 の 4.2.2）で、変更のたびに、同じテストを動かす。
 
@@ -1763,7 +2437,23 @@ CI の最初の実行（M20）で確かめたことは、この表から外し�
 | GitHub Copilot CLI が、シェルの出力をどこまで受け取るか。コマンドを何秒で止めるか | 0.1.0 を出す前。手で（AI を動かす試験と一緒に） | `list --limit 200`（8,000 文字に近い結果）が、切られずに AI に届くかを見る。時間は、大きいキャプチャを作って `overview` を動かし、90 秒より前に CLI が止めないかを見る |
 | Claude Code での、GitHub からのプラグインの追加（README に書いた `claude plugin marketplace add xclang-brain/plugin-market-place`）。確かめたのは、フォルダの写しからの追加と、インストールと、スキルの実行である（M21） | main に入った後。手で | README の「インストール」のとおりに入れ、スキルが一覧に出ることを見る |
 | GitHub Copilot CLI での、AI のふるまい（手引きを選ぶ、コマンドを形のまま動かす、数をそのまま使う、仕様書にないことを補わない、指示のような文字列に従わない）。Claude Code では、確かめた（M21、M22、M24、M25、M26） | 0.1.0 を出す前と、SKILL.md か手引きを変えたとき。手で | 設計書の 9.7 の5つの試験を、GitHub Copilot CLI で動かす。SKILL.md か手引きを変えたときは、Claude Code でも、動かし直す |
-| Modbus/TCP、CoAP、CAN の実際のやり取りでの、手引きの条件の働き（確かめたのは、フィールドの名前があることと、条件が受け付けられることだけ） | 手引きを使って、実際のキャプチャを調べたとき | 利用で問題が見つかったら、仕様書の 13章の進め方で、キャプチャと手引きを足す |
+| Modbus/TCP、CoAP、CAN の実際のやり取りでの、手引きの条件の働き（確かめたのは、フィールドの名前があることと、条件が受け付けられることだけ） | 手引きを使って、実際のキャプチャを調べたとき | 利用で問題が見つかったら、仕様書の 14章の進め方で、キャプチャと手引きを足す |
 | 古い版の Python（3.13 より前）での動き | 確かめる予定はない | 仕様書は、Python の版を決めていない。問題が見つかったら、CI に足す |
 | musl を使う Linux（Alpine など）や、macOS の tshark が、root で動かしたときに、Lua ディセクタを読み込むか（確かめたのは、Ubuntu 24.04 の tshark 4.2.2 だけ。M9） | 確かめる予定はない | スクリプトは、Linux なら、どのディストリビューションでも、root で `--lua` が指定されたときに断る（REQ-515、設計書の 5.2）。root でも Lua ディセクタを読み込む Linux が、もしあれば、そこでも、root の利用者には失敗が返る。直し方は同じで、root でないユーザーで動かす。macOS では、スクリプトは、root を見分けない。問題が見つかったら、確かめる |
 | macOS | 確かめる予定はない | README に、確かめていないと書く（REQ-012） |
+| Windows で、Npcap を入れたときの、取る口の一覧（`\Device\NPF_{…}` の名前と、「イーサネット」などの説明）。利用者が、口を見分けられるか。日本語の Windows で、文字が化けないか（仕様書の 16章）。CI の Windows のマシンには、Npcap を入れられない（M29） | 0.3.0 を出す前。利用者の Windows の PC で、手で | `interfaces` を動かし、結果を、この文書に足す |
+| Windows で、取る権限がないとき（Npcap を、管理者だけに許す設定）の、dumpcap の文と終了コード（仕様書の 16章）。Linux では、確かめた（M28） | 上と同じ機会に | その設定にして、`start` を動かす |
+| Windows で、Npcap があり、一覧を取った後に口がなくなったときの、dumpcap の文 | 上と同じ機会に | 口を止めてから、`start` を動かす。一覧にない名前は、dumpcap を動かす前に断る（F22） |
+| Windows で、ループバックの口（`\Device\NPF_Loopback`）で、自分で送った通信を取れるか（REQ-920）。止める直前に届いたパケットが落ちないか（Linux では、最後の 250 ミリ秒ほどが落ちた。M28。待つ時間 0.5 秒で足りるか） | 上と同じ機会に | `LoopbackCaptureTest` を、手で動かす。CI の Windows では、Npcap がないので、F20 になることだけを確かめる（設計書の 9.6） |
+| 2つの CLI（Claude Code と GitHub Copilot CLI）の、Windows と Linux で、取り始めた後に dumpcap が残るか（コマンドの終わり、返事の終わり、次のコマンド、CLI を閉じたとき）。後から止められるか（仕様書の 16章）。Claude Code のクラウドの Linux では、1つの返事の中で、コマンドをまたいで残り、止められた（M28） | 0.3.0 を出す前。利用者の PC で、手で | 「取り始めて」→ 別の質問 →「止めて」、「10秒取って」、「取り始めて」→ CLI を閉じる → 開き直して「止めて」を動かし、`Get-Process dumpcap` か `pgrep -a dumpcap` で確かめる |
+| 長さを伝えて頼んだときに、AI が `status --wait`（1回 60 秒まで）を繰り返して待ち、止まったら概観を伝えるか。GitHub Copilot CLI が、1つのコマンドを 60 秒より前に止めないか | 上と同じ機会に | 「30秒取って」と頼み、その後は話しかけずに見る |
+| GitHub Copilot CLI で、コマンドを動かすフォルダが、AI の `cd` で変わるか（`start`、`stop`、`status` を、同じフォルダで動かせるか） | 上と同じ機会に | 取り始めた後に、別のフォルダのことを頼み、その後に「止めて」と頼む |
+| Windows で、取る条件の誤り（REQ-914）を、dumpcap が断るか。パイプでは、取る条件は無視される（M28） | Npcap を入れた Windows の PC で、手で | `--capture-filter 'udp prt 53'` で `start` を動かす |
+| Windows で、口が多い PC（Hyper-V、VPN、WSL）の一覧が、8,000 文字に収まるか | 上と同じ機会に | `interfaces` の結果の大きさと `omitted` を見る |
+| Windows の Npcap で、`rpcap://` の名前が、一覧に出るか（出ると、ほかの機器の口を選べることになる）。Ubuntu の libpcap は、受け付けなかった（M28） | 上と同じ機会に | `interfaces` の結果に、`rpcap://` で始まる名前がないかを見る |
+| 作業フォルダが FAT32 や exFAT のときに、止まった理由の見分け（ログの更新時刻）がずれないか | 必要になったとき | USB メモリの上の作業フォルダで、`--duration 5` で取り、`reason` を見る |
+| GitHub の Linux のマシンで、`setcap` の後に、ループバックで取れるか。CI の一時的な計測は、その前で止まった（M29 の CI の計測） | 0.3.0 の CI の最初の実行 | CI の「dumpcap に取る権限を付ける（Linux）」の後の、`LoopbackCaptureTest` の手順の結果を見る。一時的な計測の手順は、M29 に結果を書いたので、消す |
+| Windows で、Npcap の本物の口から取ったときに、Ctrl+Break や `-a duration` の後で、dumpcap のプロセスが終わるか。パイプから取ったときは、書く側が開いている間、終わらなかった（M29 の CI の計測） | Npcap を入れた Windows の PC で、手で | ループバックの口で `start` し、`stop` と、`--duration 5` の後に、`Get-Process dumpcap` で見る。終わらなくても、結果は変わらない（設計書の 6章の「取っている」）。残ったプロセスをどうするかを、そのときに決める |
+| リグレッションのテストの、Windows でかかる時間（M30 の見込みは、Linux から推し量ったもの） | 0.3.0 の CI の最初の実行 | CI の「スキルのテスト」の時間を、0.2.0 のときと比べる |
+| 0.3.0 の CI の最初の実行（Linux の `setcap` とループバックのテスト、Windows の F20、パイプのテスト、リグレッションのテストの時間） | 0.3.0 のテストを書いた後 | CI の結果を、この文書に足す。リグレッションのテストで延びた時間を、M30 の見込みと比べる |
+| SKILL.md を変えた後の、AI を動かす試験（0.2.0 からある5つと、キャプチャを取る6つ。設計書の 9.7） | 0.3.0 を出す前。手で | Claude Code で動かす。GitHub Copilot CLI では、上の行のとおり、利用者の PC で動かす |
