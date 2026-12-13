@@ -123,7 +123,7 @@ class SkillTextTest(unittest.TestCase):
                 self.assertIn(f"## {heading}", headings, f"{path.name} が指している、{name} の節")
 
     def test_command_form(self):
-        """REQ-014、REQ-021、REQ-904：SKILL.md の「コマンド」の節に、uv での動かし方が、決めた形で書いてある。
+        """REQ-014、REQ-021、REQ-904、REQ-906、REQ-910：SKILL.md の「コマンド」の節に、uv での動かし方が、決めた形で書いてある。
 
         コマンドの行は、scripts/ にある実物のスクリプトを指している。操作の表にあるのは、8つの操作だけである
         （0.3.0 で、4つから8つにした。キャプチャを取る interfaces、start、stop、status を足した）。
@@ -133,6 +133,9 @@ class SkillTextTest(unittest.TestCase):
         名詞だけ（「待ち時間」など）を探すと、逆の意味に書き換えても、気付けない。文の終わりまでを探す。
         キャプチャを取る操作の決まり（同じ作業フォルダで動かす、バックグラウンドで動かす指定は使わない、
         --interface には interfaces が返した name だけを書く）も、この節にある（設計書の 7.1、7.6）。
+        0.3.0 のレビューで、2つを足した。取っている間は、作業フォルダを変えない（REQ-906、REQ-910。cd で変わったフォルダが、
+        後のコマンドにも残る CLI がある）。--interface には、結果の JSON の \\\\ を、JSON として読んだ後の形（\\ が1つ）で書く
+        （REQ-904。そのまま写すと、一覧にない名前として断られる）。
         """
         if not SCRIPT.is_file():
             self.fail(f"{SCRIPT.relative_to(SKILL)} がありません")
@@ -149,7 +152,8 @@ class SkillTextTest(unittest.TestCase):
                                              "そのまま読む", "バックグラウンドで動かす指定を使い", "コマンドの形は変えない"])
         # キャプチャを取る操作の言葉（設計書の 7.6。REQ-021、REQ-904、REQ-906、REQ-910 の行）
         self.words_in_section("## コマンド", ["同じ作業フォルダで動かす", "バックグラウンドで動かす指定は使わない",
-                                             "`interfaces` が返した `name` だけを書く"])
+                                             "`interfaces` が返した `name` だけを書く", "作業フォルダを変えない",
+                                             "JSON として読んだ後の形（`\\` が1つ）で書く"])
 
     def test_sections_and_report_form(self):
         """REQ-018、REQ-703：SKILL.md の節は、決めた6つで、決めた順である。「報告の形」に、6つの見出しと、根拠の書き方がある。
@@ -215,8 +219,10 @@ class SkillTextTest(unittest.TestCase):
         長さを伝えて頼まれたときは、status --wait を繰り返して、止まるまで待ち、話しかけられなくても伝える。
         sleep などの待つコマンドは、動かさない（REQ-901、REQ-912。設計書の 7.1、7.6）。
         取るかどうかは、スクリプトでは守れない。SKILL.md の文と、AI を動かす試験だけが守る（設計書の 7.6）。
+        頼まれるまでは、interfaces も動かさない（AI を動かす試験の正解と同じ決まり。設計書の 7.1、9.7）。
         """
-        self.words_in_section(CAPTURING, ["利用者がはっきり頼んだときだけ取る", "調べている途中で、自分の判断で取り始めない",
+        self.words_in_section(CAPTURING, ["利用者がはっきり頼んだときだけ取る", "頼まれるまでは、`interfaces` も動かさない",
+                                          "調べている途中で、自分の判断で取り始めない",
                                           "`sleep` などの待つコマンドは、動かさない", "止まるまで待つ",
                                           "`capturing` が `false` になるまで、`status --wait` を繰り返す",
                                           "利用者に話しかけられなくても"])
@@ -250,13 +256,15 @@ class SkillTextTest(unittest.TestCase):
                 self.fail(f"reference/first-look.md に、「{word}」がありません")
 
     def test_capture_prohibitions(self):
-        """REQ-902、REQ-904、REQ-911、REQ-912、REQ-916、REQ-917、REQ-602、REQ-907、REQ-915：SKILL.md の「してはいけないこと」に、キャプチャを取ることの決まりが書いてある。
+        """REQ-902、REQ-904、REQ-911、REQ-912、REQ-916、REQ-917、REQ-602、REQ-907、REQ-915、REQ-908、REQ-910：SKILL.md の「してはいけないこと」に、キャプチャを取ることの決まりが書いてある。
 
-        頼まれていないのに取らない。取る口を自分で選ばない。取っている途中のキャプチャを調べない。
-        取ったキャプチャを消さない。止めた後に、頼まれていない絞り込みや詳細をしない。
+        頼まれていないのに取らない。頼まれるまでは、interfaces も動かさない。取っている間に、作業フォルダを変えない
+        （REQ-908、REQ-910。記録が、作業フォルダの wireshark-captures/ にあるため）。取る口を自分で選ばない。
+        取っている途中のキャプチャを調べない。取ったキャプチャを消さない。止めた後に、頼まれていない絞り込みや詳細をしない。
         権限を変えるコマンドや、部品を入れるコマンドを動かさない。dumpcap を直接動かさない。直接止めない（設計書の 7.1、7.6）。
         """
-        self.words_in_section(LAST, ["頼まれていないのに、キャプチャを取らない", "取る口を、自分で選ばない",
+        self.words_in_section(LAST, ["頼まれていないのに、キャプチャを取らない", "頼まれるまでは、`interfaces` も動かさない",
+                                     "作業フォルダを変えない", "取る口を、自分で選ばない",
                                      "取っている途中のキャプチャを、調べない", "取ったキャプチャを、消さない",
                                      "頼まれていない絞り込みや詳細をしない",
                                      "権限を変えるコマンドや、部品を入れるコマンドを動かさない",

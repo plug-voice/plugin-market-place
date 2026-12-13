@@ -571,6 +571,10 @@ def refuse_capture_in_progress(capture):
     """調べる操作に渡されたキャプチャが、取っている途中のものなら、失敗（F25）にする。tshark を探す前に呼ぶ。
 
     記録は、キャプチャと同じフォルダだけで探す。記録が読めないときは、確かめずに先へ進む（0.2.0 と同じ動きになる）。
+    記録の file と、渡されたキャプチャは、名前の部分（os.path.basename）だけで比べる。Windows では、大文字と小文字を
+    区別しない（normcase）。記録は、渡されたキャプチャのフォルダで見つけたものなので、名前の部分が同じなら、同じファイルである。
+    記録の file の場所そのものは、たどらず、開かない。file は、だれでも書き換えられる値である。Windows の realpath は、
+    場所を開くので、ほかのホストの共有フォルダ（UNC）の形だと、そのホストにつなぎにいってしまう（設計書の 3.10）。
     ファイルは作らない。プロセスも動かさない。読むのは、記録とログだけである。
     """
     try:
@@ -578,7 +582,7 @@ def refuse_capture_in_progress(capture):
         folder = os.path.dirname(real)
         state = read_state(folder, strict=False)
         same = (state is not None and isinstance(state["file"], str)
-                and os.path.normcase(os.path.realpath(state["file"])) == os.path.normcase(real))
+                and os.path.normcase(os.path.basename(state["file"])) == os.path.normcase(os.path.basename(real)))
     except (OSError, ValueError):
         return
     if same and capturing(state, folder):  # F25
@@ -674,12 +678,28 @@ def write_state(folder, state):
     """記録を書く。一時のファイルに書いてから置き換えるので、書いている途中で止まっても、壊れた記録が残らない。
 
     一時のファイルの名前に、プロセスの番号を入れる。stop と status が同時に動いても、同じ一時のファイルに書き込まない。
+    一時のファイルは、シンボリックリンクをたどらずに作る（設計書の 3.10）。前に残った同じ名前のもの（リンクなら、
+    リンクそのもの）を消してから、O_CREAT と O_EXCL で作る。名前が既にあれば、リンクでも、たどらずに断る。
+    だから、一時のファイルの名前に置かれたリンクの先（wireshark-captures/ の外のファイルなど）に、記録を書くことはない。
     Windows では、ほかのプロセスが記録を開いている間は、置き換えられない。50 ミリ秒ずつ待って、20 回まで試し直す。
+    消せない（その名前がフォルダなど）、作れない、書けない、置き換えられないときは、OSError のまま、呼んだ所に返す。
+    呼んだ所は、F16 にしない（設計書の 3.10 の「記録を書けないとき」）。一時のファイルを作った後に失敗したら、消す。
     """
     path = os.path.join(folder, STATE_NAME)
     temporary = f"{path}.{os.getpid()}.tmp"
     try:
-        with open(temporary, "wb") as file:
+        os.remove(temporary)
+    except FileNotFoundError:
+        pass  # ないときだけ、無視する。ほかの OSError（フォルダである、など）は、呼んだ所に返す
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(temporary, flags, 0o600)
+    try:
+        try:
+            file = os.fdopen(descriptor, "wb")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with file:
             file.write(dump(state).encode("ascii"))
         for attempt in range(21):
             try:
@@ -706,7 +726,8 @@ def keep_result(folder, state):
     この stop が自分で送ったとき（state の stop_sent が真）も、止める指示で止めたとする。
     記録の file が、初めに読んだものと違えば（ほかの start が書き換えた）、初めに読んだ記録から作って、書かない。
     記録を書けないとき（書き込めない作業フォルダなど）は、作った結果を、記録に入れずに返す。
-    stop と status は、それでも答えられる。start は先へ進み、作業フォルダに書けなければ、ファイルを押さえる所で F29 になる。
+    stop と status は、それでも答えられる。start は先へ進み、作業フォルダに書けなければ、ファイルを押さえる所か、
+    ログを開く所で F29 になる。
     """
     current = read_state(folder, strict=False)
     if current is None or current["file"] != state["file"]:
@@ -743,6 +764,32 @@ def cannot_create(error):
     """作業フォルダに、キャプチャのフォルダやファイルを作れないときの失敗（F29）。"""
     return Stop(2, f"作業フォルダに、キャプチャのフォルダかファイルを作れませんでした（{type(error).__name__}: {cut(str(error))}）。"
                    "作業フォルダに書き込めるかを確かめてください。")
+
+
+def open_log(path):
+    """ログ（dumpcap の標準エラー出力）を、書くために開いて返す（4.6 の 7。設計書の 3.10）。開けないときは F29 にする。
+
+    開く前に、場所を確かめる。シンボリックリンク（先がないときも）か、ふつうのファイルでないもの（名前付きパイプ、
+    フォルダ、装置など）があれば、開かずに F29 にする。そのものは、開かず、消さず、変えない。
+    リンクをたどって開くと、wireshark-captures/ の外のファイルを空にして、書き換えてしまう。名前付きパイプをふつうに開くと、
+    読み手が現れるまで止まり、start が返らない。open(場所, "wb") は使わない。
+    開くときも、O_NOFOLLOW（リンクをたどらない）と O_NONBLOCK（開くところで待たない）を付ける。確かめた後で
+    置き換えられたリンクと名前付きパイプも、Linux では、ここで断る。2つとも、Windows にはない。
+    """
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):  # F29
+        raise cannot_create(OSError(f"{CAPTURE_FOLDER}/{LOG_NAME} is a symbolic link or not a regular file; "
+                                    "it was left as it is"))
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_BINARY", 0))
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except OSError as error:  # F29
+        raise cannot_create(error)
+    try:
+        return os.fdopen(descriptor, "wb")
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def reserve_file(folder, started):
@@ -883,8 +930,14 @@ def do_interfaces(tshark, options):
 
 
 def windows_kernel():
-    """Windows の kernel32 を、使う関数の引数と答えの型を決めてから返す。Windows でだけ呼ぶ。"""
+    """Windows の kernel32 を、使う関数の引数と答えの型を決めてから返す。Windows でだけ呼ぶ。
+
+    use_last_error=True で読み込む。OpenProcess が失敗したときの誤りの番号を、ctypes.get_last_error() で読むためである。
+    ctypes を読み込めなかった Python では、思わぬ誤り（F16）にする（設計書の 3.1）。
+    """
     global _kernel32
+    if ctypes is None:
+        raise RuntimeError("ctypes is not available in this Python (no _ctypes)")
     if _kernel32 is None:
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         handle, number, flag = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
@@ -967,6 +1020,8 @@ def capture_is_running(state):
         # Z は、終わって、親に片付けられるのを待っている状態である。os.kill(pid, 0) は、この状態でも成功するので使わない
         if found is None or found[0] == b"Z" or found[1] != b"(dumpcap)" or found[2] != identity:
             return False
+        if not isinstance(state.get("file"), str):
+            return False  # 記録の file が文字列でなければ、-w の値と合わない。文字列でない値は、場所の関数に渡さない
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as file:
                 words = file.read().split(b"\0")
@@ -1149,15 +1204,13 @@ def do_start(tshark, options):
     log_path = os.path.join(folder, LOG_NAME)
     args = dumpcap_arguments(options.interface, capture_filter, seconds, file)
     try:
-        try:
-            log = open(log_path, "wb")
-        except OSError as error:  # F29
-            raise cannot_create(error)
+        log = open_log(log_path)  # F29。リンクや、ふつうのファイルでないものは、開かない
         try:
             process = launch([dumpcap] + args, log)  # F27
         finally:
             log.close()  # dumpcap に渡した後は、自分の側のファイルを閉じる
     except BaseException:
+        # dumpcap は動いていない。押さえたファイルは、0 バイトのままなら消す。記録は書かない
         remove_if_empty(file)
         raise
     try:
@@ -1203,41 +1256,55 @@ def do_start(tshark, options):
 
 # ---- 止める、取っているかを見る（設計書の 4.7、4.8） ----
 
-def count_packets(path):
-    """キャプチャのファイル（pcapng）を、ブロックごとにたどり、(パケットの数, 最後が切れているか) を返す。
+def capture_place(folder, file):
+    """記録の file が指すキャプチャを、読むときの場所。記録のフォルダと、file の名前の部分をつないだ場所である（設計書の 3.10）。
 
-    読むだけで開く。書き換えない（REQ-603）。ブロックの中身は読み飛ばす。
-    ファイルがないとき、0 バイトのとき、ふつうのファイルでないとき（名前付きパイプなど。open_regular）は、(0, False) である。
+    記録の file の場所そのものは、たどらず、開かない。記録とキャプチャは、いつも同じフォルダに作るので、名前の部分で足りる。
+    file が文字列でないとき（手で書き換えた記録の、数や真偽値など）は、None を返す（キャプチャのファイルはないものとする）。
+    整数を open に渡すと、開いているファイルの番号として読まれ、閉じたときに、スクリプトの標準出力などが閉じてしまう。
+    NUL の文字や、ファイルの名前にできない文字を含む文字列は、os.path.isfile が偽になるので、open_regular が開かない。
+    """
+    if not isinstance(file, str):
+        return None
+    return os.path.join(folder, os.path.basename(file))
+
+
+def count_packets(path):
+    """キャプチャのファイル（pcapng）を、ブロックごとにたどり、(パケットの数, 最後が切れているか, 大きさ) を返す。
+
+    読むだけで開く。書き換えない（REQ-603）。ブロックの中身は読み飛ばす。大きさは、開いたファイルの os.fstat で見る
+    （同じ場所を、もう一度たどらない）。ファイルがないとき、0 バイトのとき、ふつうのファイルでないとき（名前付きパイプなど。
+    open_regular）、path が None のとき（記録の file が文字列でない。capture_place）は、(0, False, 0) である。
     """
     try:
         file = open_regular(path)
-    except OSError:
-        return 0, False
+    except (OSError, ValueError):
+        return 0, False, 0
     if file is None:
-        return 0, False
+        return 0, False, 0
     with file:
         size = os.fstat(file.fileno()).st_size
         position, packets, order = 0, 0, None
         while position < size:
             if size - position < 12:
-                return packets, True
+                return packets, True, size
             file.seek(position)
-            head = file.read(12)
+            head = file.read(12) or b""  # 入れ替えられた名前付きパイプでは、None が返ることがある
             if len(head) < 12:
-                return packets, True
+                return packets, True, size
             if head[:4] == b"\x0a\x0d\x0d\x0a":  # 見出しのブロック。バイトの並びを、そのたびに決め直す
                 order = {b"\x4d\x3c\x2b\x1a": "little", b"\x1a\x2b\x3c\x4d": "big"}.get(head[8:12])
-                if order is None:
-                    return packets, True
+                if order is None:  # 印が、どちらの並びでもない
+                    return packets, True, size
             elif order is None:  # 最初のブロックが、見出しのブロックでない
-                return packets, True
+                return packets, True, size
             kind, length = int.from_bytes(head[:4], order), int.from_bytes(head[4:8], order)
             if length < 12 or length % 4 or length > size - position:
-                return packets, True
+                return packets, True, size
             if kind in (6, 3, 2):  # 拡張パケット、単純なパケット、古いパケット
                 packets += 1
             position += length
-        return packets, False
+        return packets, False, size
 
 
 def stopped_facts(folder, state):
@@ -1245,14 +1312,9 @@ def stopped_facts(folder, state):
     log_path = os.path.join(folder, LOG_NAME)
     log = read_text(log_path)
     final = final_lines(log)
-    # 記録の file が文字列でないとき（手で書き換えた記録）は、ファイルがないとする。
-    # 整数のまま渡すと、開いているファイルの番号として扱われ、スクリプトの標準出力などを読んだり、閉じたりしてしまう
-    file = state["file"] if isinstance(state["file"], str) else None
-    packets, broken = count_packets(file)
-    try:
-        size = os.path.getsize(file) if file is not None else 0
-    except (OSError, ValueError):
-        size = 0  # ファイルがないときは、大きさを 0 とする。ValueError は、場所に NUL の文字があるとき
+    # キャプチャのファイルは、記録のフォルダと、記録の file の名前の部分をつないだ場所で読む。
+    # 記録の file が文字列でないときは、ファイルがないとする（packets は 0、cut は false、大きさは 0）
+    packets, broken, size = count_packets(capture_place(folder, state["file"]))
     try:
         changed = os.path.getmtime(log_path)
     except OSError:
@@ -1280,7 +1342,13 @@ def stopped_facts(folder, state):
 
 
 def stop_message(reason, broken):
-    """止まったキャプチャの message。reason と、最後が切れているか（cut）だけで決まる。"""
+    """止まったキャプチャの message。reason と、最後が切れているか（cut）だけで決まる。
+
+    reason が、5つのどれでもないとき（手で書き換えた記録の "result": {} など）は、「キャプチャは、止まっています。」である。
+    切れている文は、cut が true のときだけ足す。
+    """
+    if not isinstance(reason, str):
+        reason = None  # 手で書き換えた記録では、文字列でない値（配列など）も入りうる
     message = {
         "stop": "止める指示で、キャプチャを止めました。",
         "duration": "頼まれた長さが過ぎたので、キャプチャが自動で止まりました。",
@@ -1290,7 +1358,7 @@ def stop_message(reason, broken):
         "other": "キャプチャは、止める指示より前に止まりました。取る口がなくなった、パイプが閉じた、"
                  "CLI が dumpcap を止めた、dumpcap が落ちた、などです。dumpcap のメッセージ（dumpcap_message）を見てください。",
     }.get(reason, "キャプチャは、止まっています。")
-    if broken:
+    if broken is True:
         message += "ファイルの最後が、パケットの途中で切れています。overview が、最後まで読めないという失敗になることがあります。"
     return message
 
@@ -1305,6 +1373,8 @@ def capture_report(state, facts=None, prefix=""):
     if capturing:
         message, facts = "キャプチャを取っています。", {}
     else:
+        if not isinstance(facts, dict):
+            facts = {}  # 記録の result が、JSON のオブジェクトでない（手で書き換えた記録）。項目は、どれも null にする
         message = prefix + stop_message(facts.get("reason"), facts.get("cut"))
     result = {"ok": True, "message": message, "capturing": capturing, "file": state["file"],
               "interface": state["interface"], "capture_filter": state["capture_filter"],
@@ -1347,9 +1417,15 @@ def stop_on_linux(folder, state):
 
 
 def send_ctrl_break(pid):
-    """Windows で、dumpcap に止める指示（Ctrl+Break）を、小さな Python から送る。失敗しても、何もしない。"""
+    """Windows で、dumpcap に止める指示（Ctrl+Break）を、小さな Python から送る。失敗しても、何もしない。
+
+    小さな Python は、-I を付けて（隔てて）動かす。付けないと、Python は、今いるフォルダを sys.path の先頭に入れ、
+    そこに置かれた ctypes.py などが、標準ライブラリの代わりに動く（設計書の 4.7）。今いるフォルダも、利用者のファイルの
+    置かれない、スクリプトのフォルダ（scripts/）にする。
+    """
     try:
-        subprocess.run([sys.executable, "-c", CTRL_BREAK_PROGRAM, str(pid)], creationflags=subprocess.CREATE_NO_WINDOW,
+        subprocess.run([sys.executable, "-I", "-c", CTRL_BREAK_PROGRAM, str(pid)],
+                       cwd=os.path.dirname(os.path.abspath(__file__)), creationflags=subprocess.CREATE_NO_WINDOW,
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
                        errors="replace", timeout=TIME_LIMIT)
     except (OSError, subprocess.TimeoutExpired):
@@ -1361,6 +1437,7 @@ def stop_on_windows(folder, state):
 
     先に、dumpcap のハンドルを開き、止まったと分かるまで閉じない。開いている間は、番号が使い回されないので、
     確かめたプロセスと、止める指示を送るプロセスが、同じものになる。強制的に止めるのも、このハンドルで行う。
+    pid が、プロセスの番号として使える整数でなければ、開かずに、止まったとする。
     """
     pid = state["pid"]
     if not valid_pid(pid):
@@ -1368,7 +1445,14 @@ def stop_on_windows(folder, state):
     kernel = windows_kernel()
     handle = kernel.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, False, pid)
     if not handle:
-        return  # 開けない。プロセスがないので、止まったとする
+        # 開けない。誤りの番号は、ほかの関数を呼ぶ前に読む（capture_is_running も OpenProcess を呼ぶ）
+        code = ctypes.get_last_error()
+        # 「取っている」で、もう一度確かめる（capture_is_running は、問い合わせの権限だけで開く）。
+        # まだ取っていれば、プロセスはあるのに、止める権限がない（管理者として動かした dumpcap など）。
+        # 止まったとして結果を書くと、F24 と F25 が効かなくなる。何も送らず、記録も書かずに、思わぬ誤り（F16）にする
+        if capturing(state, folder):
+            raise RuntimeError(f"cannot open dumpcap (pid {pid}) to stop it (Windows error {code})")  # F16
+        return  # プロセスがない。止まったとする
     try:
         if not capturing(state, folder):
             return  # 確かめが合わない。何も送らない

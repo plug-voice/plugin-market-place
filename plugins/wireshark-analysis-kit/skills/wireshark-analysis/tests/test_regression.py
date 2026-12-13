@@ -780,6 +780,8 @@ class RegressionTest(unittest.TestCase):
         並び全体は、ThreadPoolExecutor（max_workers は os.cpu_count() or 2）で、いくつか同時に動かす。
         終了コード、標準出力の文字列そのもの、標準エラー出力が、違ってよいところ（F1 の使い方の文と、操作の名前の並び）の
         ほかは、1文字も違わない（設計書の 9.4）。
+        最後に、ctypes を読み込めない Python の形（_ctypes のない Python。設計書の 3.1、実測の記録の M31）でも、
+        check と overview tcp_normal.pcap が、写しと1文字も違わないことを確かめる（no_ctypes_is_the_same）。
         """
         root = self.make_temp("wa-regression-")
         cases = self.build_cases(root)
@@ -799,6 +801,8 @@ class RegressionTest(unittest.TestCase):
             found = compare(frozen, current)
             if found:
                 differing.append("・%s\n  %s" % (self.label(case, root), "\n  ".join(found)))
+        with self.subTest("ctypes を読み込めない Python"):
+            self.no_ctypes_is_the_same(os.path.join(root, "work"))
         if differing:
             self.fail("%d 個のコマンドのうち %d 個で、0.2.0 の写しと結果が違いました（初めの 15 個を示す）：\n%s"
                       % (len(cases), len(differing), "\n".join(differing[:15])))
@@ -806,6 +810,33 @@ class RegressionTest(unittest.TestCase):
         self.assertEqual(after[0], before[0], "作業フォルダの中身が、変わりました")
         self.assertEqual(after[1], before[1], "スキルのフォルダの中身が、変わりました")
         self.assertFalse(os.path.exists(os.path.join(root, "work", CAPTURE_FOLDER)))
+
+    def no_ctypes_is_the_same(self, work):
+        """ctypes を読み込めない Python の形で、check と overview tcp_normal.pcap を、写しと、いまのスクリプトで動かして比べる。
+
+        一時フォルダに、読み込むと ModuleNotFoundError("No module named '_ctypes'") を起こす ctypes/__init__.py を置き、
+        そのフォルダを、環境変数 PYTHONPATH の先頭に入れる（設計書の 9.4、3.1、実測の記録の M31）。
+        どちらも成功で、終了コード、標準出力、標準エラー出力が、1文字も違わない（違ってよいところも、ない）。
+        """
+        shadow = self.make_temp("wa-regression-no-ctypes-")
+        os.mkdir(os.path.join(shadow, "ctypes"))
+        write_file(os.path.join(shadow, "ctypes"), "__init__.py",
+                   b"raise ModuleNotFoundError(\"No module named '_ctypes'\")\n")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = shadow + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        # この形で、ctypes が、本当に読み込めないことを、先に確かめる（テストの作り方の誤りで、黙って合格にしない）
+        probe = subprocess.run([sys.executable, "-B", "-c", "import ctypes"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=RUN_TIMEOUT)
+        self.assertNotEqual(probe.returncode, 0, "PYTHONPATH の ctypes が、読み込まれていません")
+        self.assertIn("No module named '_ctypes'", probe.stderr.decode("utf-8", "replace"))
+        for args in (["check"], ["overview", NORMAL]):
+            frozen, current = run_script(FROZEN, args, work, env), run_script(SCRIPT, args, work, env)
+            for who, got in (("0.2.0 の写し", frozen), ("いまのスクリプト", current)):
+                self.assertEqual(got.code, 0, "%s %s：%r %r" % (who, args, got.stdout[:300], got.stderr[-800:]))
+                self.assertIsNone(output_problem(got.stdout), (who, args, got.stdout[:300]))
+                self.assertIs(json.loads(one_line(got.stdout)).get("ok"), True, (who, args, got.stdout[:300]))
+            self.assertEqual((current.code, current.stdout, current.stderr), (frozen.code, frozen.stdout, frozen.stderr),
+                             args)
 
     # ---------------------------------------------------------------- 2回目の比べ方
 

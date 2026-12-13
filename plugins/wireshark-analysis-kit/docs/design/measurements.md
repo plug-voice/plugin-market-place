@@ -2500,7 +2500,7 @@ RUNNING  detail exit=0 {"ok": true, "returned": 1, "not_found": [], "message": "
 
 ## M31 0.3.0 のレビューで確かめたこと（記録の中の場所、ログ、止める指示を送る小さな Python）
 
-2026-12-13 に、0.3.0 のレビューの指摘（設計書の 3.10、4.7）の前提を、この PC（Linux、Python 3.13.18）で確かめた。キャプチャは取っていない。dumpcap も動かしていない。スクリプトは、コミット `845a00e` のものの写しを、一時フォルダに置いて動かした。作ったファイルは、どれも一時フォルダの中である。
+2026-12-13 に、0.3.0 のレビューの指摘（設計書の 3.10、4.7）の前提を、この PC（Linux、Python 3.13.18）で確かめた。キャプチャは取っていない。dumpcap も動かしていない。1〜4 は、コミット `845a00e` のスクリプトの写しを、一時フォルダに置いて動かした。5〜11 は、1回目の直しの後（コミット `302914e`）に、2回目のレビューで確かめたものである。5〜11 でスクリプトを動かすときは、`302914e` のスクリプトを読み込み、同じプロセスの中で `main` を動かした（差し替えは、設計書の 9.1 の作りだけを使った）。作ったファイルは、どれも一時フォルダの中である。
 
 ### 1. `-c` で動かした Python の `sys.path`
 
@@ -2535,9 +2535,57 @@ RUNNING  detail exit=0 {"ok": true, "returned": 1, "not_found": [], "message": "
 - `os.remove(リンク)` は、リンクだけを消した。外のファイルは残った。
 - レビューでは、`wireshark-captures/.capture.log` を、作業フォルダの外のファイルへのシンボリックリンクにして、パイプから取った（同じプロセスの中で、`list_interfaces` を差し替えた）。`start` で、外のファイルは空になり、dumpcap の `Capturing on …` と `File: …` の行が書かれた。`stop` の後には、最後の数の行も書かれた（レビューの記録である。この節の確かめでは、取っていない）。
 
+### 5. ログの場所が、名前付きパイプやフォルダのとき（`start` が返らない）
+
+- レビューの記録（`302914e`）：`wireshark-captures/.capture.log` を FIFO にして、`start` を `timeout 8` で動かすと、時間切れ（終了コード 124）になった。`wireshark-captures/` には、押さえた 0 バイトのキャプチャのファイルが残った。`302914e` のスクリプトは、ログを `open(場所, "wb")` で開く。
+- この PC で、FIFO を作って確かめた。`os.path.lexists` は `True`、`os.path.isfile` は `False`、`os.path.islink` は `False` だった。`open(FIFO, "wb")` は、読み手がいないと、3 秒たっても返らなかった（止めた）。`os.open(FIFO, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK)` は、すぐに `OSError`（`errno` 6。`ENXIO`）になった。
+- フォルダでは、`os.path.lexists` は `True`、`os.path.isfile` は `False` で、`os.open(フォルダ, os.O_WRONLY | …)` は `IsADirectoryError` になった。
+- だから、設計書の 3.10 は、ログを開く前に `os.path.islink` と、`os.path.lexists` と `os.path.isfile` で確かめ、ふつうのファイルでないものは、開かずに F29 にする。開くときにも、`O_NONBLOCK` を付ける。
+
+### 6. 記録を書けないとき
+
+- 書けない作業フォルダは、`wireshark-captures/` の中の、一時の記録の名前（`.capture.json.<os.getpid()>.tmp`）に、中にファイルを1つ入れたフォルダを置いて作った。`os.remove(その名前)` は `IsADirectoryError` に、`os.open(その名前, os.O_WRONLY | os.O_CREAT | os.O_EXCL)` は `FileExistsError` になった。確かめたのは root のユーザーで、root でも、このように作れた（root は書き込みの権限を無視するので、権限では作らない。設計書の 9.1）。
+- `302914e` のスクリプトで、止まった記録（`result` は `null`、`stop_sent` は `false`。`pid` は、自分で動かした、眠るだけの Python）と、空のログと、パケットが2つの pcapng を置いた。`status` は、終了コード 0 で、成功、`capturing` は `false`、`reason` は `other`、`packets` は 2 だった。標準エラー出力は空だった。`stop` も、同じ値だった。どちらの後も、記録は、1バイトも変わっていなかった。
+- 同じ形で、`capture_is_running` を `True` を返すものに、`STOP_GRACE` を 0.05 に差し替え、スクリプトの `os.kill` を、呼ばれたら覚えて、ログに最後の数の行を書き、本物を呼ばないものに差し替えて、`stop` を動かした。終了コード 0 で、`reason` は `stop` だった。`os.kill` は1回だけ、`(記録の pid, SIGINT)` で呼ばれた。記録は変わらず、眠るだけの Python は、動き続けていた。
+- 書ける作業フォルダで、同じ差し替えの `os.kill` の中で記録を読むと、最初の `SIGINT` のときに、記録の `stop_sent` は、もう `true` だった。記録に入った結果は、`stop_sent` が `true`、`reason` が `stop` だった（設計書の 4.7 の 3 の 2。9.1 の `os.kill` の差し替えで、テストが確かめる）。
+
+### 7. 2つの `stop` が同時に動いたとき
+
+- 1回目の直しの記録：`845a00e` のスクリプトで、2つの `stop` を同時に動かすと、5回とも、2つの結果の `reason` が、どちらも `other` になった（止める指示で止めたのに）。読み直した記録から結果を作る直し（設計書の 3.10）の後は、どちらも `stop` になった。
+- この PC で、`302914e` のスクリプトを、`capture_is_running` の差し替えで確かめた。記録は、`duration` と `stop_after_seconds` が 30、`started` が今の 30 秒前、キャプチャのファイルはパケットが1つの pcapng、`pid` は眠るだけの Python である。`STOP_GRACE` を 0.05 にし、`capture_is_running` を、1回目は `True`、2回目は、ログに最後の数の行を書いてから `False` を返すものにした（0.5 秒待つ間に、長さで止まった形）。`stop` は、`reason` が `duration`、`packets` が 1 で、`capture_is_running` は2回呼ばれた。記録の `stop_sent` は `false`、`result.reason` は `duration` だった。
+- 2回目の呼び出しで、記録の `stop_sent` も `true` に書き換えると（ほかの `stop` が送った形）、`reason` は `stop` で、記録の `result.reason` も `stop` だった。どちらも、眠るだけの Python は、動き続けていた。
+- Windows の `stop` は、0.5 秒待った後の確かめに、`capture_is_running` を使わない（開いたハンドルで見る。設計書の 4.7）。だから、この差し替えは、Linux だけで使える。
+
+### 8. 形の違う記録、大きい記録とログ
+
+- 止まった記録の `file` を、整数の 1 と、`true` にした。`status` と `stop` は、どちらも終了コード 0 で、成功、`capturing` は `false`、`reason` は `other`、`packets` は 0、`cut` は `false` だった（`302914e` は、文字列でない `file` を、ないファイルとする）。
+- `result` を `{}` にした記録では、`status` の `message` は「キャプチャは、止まっています。」、`stop` の `message` は「キャプチャは、もう止まっています。キャプチャは、止まっています。」だった。どちらも、`capturing` は `false` だった。
+- 1,000,413 バイトの記録（項目のそろった記録に、`x` を 1,000,000 文字並べた項目 `pad` を足したもの）では、`status` と `stop` は、終了コード 2 の F28 だった（`STATE_BYTES` は 1,000,000）。項目のそろった記録の後ろに、空白を足して 1,000,001 バイトにしたもの（JSON としては読める）でも、`status`、`stop`、`start --interface lo` は、終了コード 2 の F28 で、結果に `tshark` はなく、記録は変わらなかった。
+- 1,560,118 バイトのログ（ほかの行の後ろに、最後の数の行。取りこぼしの数は合わせて 3）では、`status` は成功で、`dropped` は 3、`packets` は 1 だった（終わりの `LOG_BYTES` バイトだけを読む）。
+
+### 9. dumpcap の見分ける値を読めないとき
+
+- `find_dumpcap` を、ない場所を返すものに、`list_interfaces` を、`lo` を返すものに差し替えた。`subprocess.Popen` は、dumpcap を `-w` 付きで動かす呼び出しだけを、眠り続ける Python に置き換えた（取ってはいない）。`process_identity` を、`None` を返すものに差し替えて、`start --interface lo` を動かした。
+- 終了コード 1 で、`ok` は `false`、結果に `tshark` があり、`dumpcap_message` はなかった。`message` は「dumpcap を動かしましたが、そのプロセスを確かめられませんでした。」で始まった。置き換えた Python は、1回だけ動かされ、スクリプトが止めていた。`wireshark-captures/` には、`.capture.log` だけが残った（押さえた 0 バイトのファイルは消え、記録はできなかった）。
+
+### 10. `ctypes` を読み込めない Python
+
+- `_ctypes` のない Python の形を、`PYTHONPATH` に置いた `ctypes/__init__.py`（`ModuleNotFoundError("No module named '_ctypes'")` を起こす）で作った。このとき、`import ctypes` は失敗した。
+- 0.2.0 の写しと、`302914e` のスクリプトで、`check` と `overview tcp_normal.pcap` を動かした。どちらも終了コード 0 で、成功だった。標準出力も、標準エラー出力も、2つで同じだった（`302914e` は、`ctypes` を `try` の中で読み込む。設計書の 3.1）。
+
+### 11. まだ、スクリプトにないもの
+
+5〜10 で確かめたのは、`302914e` のスクリプトにある直しである。2回目のレビューで、設計書に足した次の決まりは、`302914e` にはまだない。実装の後で、テスト（設計書の 9.4）で確かめる。
+
+- Windows で止める指示を送る小さな Python を、`-I` を付けて、スクリプトのフォルダで動かすこと（設計書の 4.7）。
+- Windows で、止める権限で開けないときに、「取っている」で確かめ直し、まだ取っていれば F16 にすること（設計書の 4.7）。
+- 記録の `file` の、名前の部分だけを使うこと（設計書の 3.10。キャプチャを数えるとき、F25 で比べるとき）。
+- ログと一時の記録を、シンボリックリンクをたどらずに開き、ログの場所がふつうのファイルでないときに F29 にすること（設計書の 3.10。5）。
+
 ### 片付け
 
 - 一時フォルダの中のものは、確かめた後に消した。止めたのは、自分で動かした Python と、`timeout` で止めたスクリプトだけである。残ったプロセスは、なかった。
+- 5〜10 の一時フォルダも、確かめた後に消した。止めたのは、自分で動かした、眠るだけの Python と、置き換えた Python だけである。残ったプロセスは、なかった（`pgrep` で見た）。dumpcap は、動かしていない。
 
 ## まだ確かめていないこと（計測の計画）
 
@@ -2580,5 +2628,6 @@ CI の最初の実行（M20）で確かめたことは、この表から外し�
 | Windows で、Npcap の本物の口から取ったときに、Ctrl+Break や `-a duration` の後で、dumpcap のプロセスが終わるか。パイプから取ったときは、書く側が開いている間、終わらなかった（M29 の CI の計測） | Npcap を入れた Windows の PC で、手で | ループバックの口で `start` し、`stop` と、`--duration 5` の後に、`Get-Process dumpcap` で見る。終わらなくても、結果は変わらない（設計書の 6章の「取っている」）。残ったプロセスをどうするかを、そのときに決める |
 | リグレッションのテストの、Windows でかかる時間（M30 の見込みは、Linux から推し量ったもの） | 0.3.0 の CI の最初の実行 | CI の「スキルのテスト」の時間を、0.2.0 のときと比べる |
 | 0.3.0 の CI の最初の実行（Linux の `setcap` とループバックのテスト、Windows の F20、パイプのテスト、リグレッションのテストの時間） | 0.3.0 のテストを書いた後 | CI の結果を、この文書に足す。リグレッションのテストで延びた時間を、M30 の見込みと比べる |
+| Windows だけで確かめる、2回目のレビューで足したテストの部分（設計書の 9.4）。止める指示を送る小さな Python の `-I` と `cwd`、その呼び出しの中で記録の `stop_sent` が `true` であること（`test_stop_returns_count_and_reason`）。止める権限で開けないときの F16（`test_only_our_own_dumpcap_is_stopped`）。名前の部分の大文字と小文字だけが違う記録の F25（`test_capture_in_progress_is_not_analysed`）。一時の記録の名前に置いたフォルダを、`os.remove` が消せず、記録を書けないこと（`test_record_that_cannot_be_rewritten`。Linux では確かめた。M31 の 6） | 0.3.0 の CI の最初の実行 | CI の Windows のジョブで、これらのテストが通るかを見る。通らなければ、設計とテストを、同じ変更の中で直す |
 | 取っている間に、口がプロミスキャスモードになるか。止めた後（SIGINT、SIGKILL、`TerminateProcess` の後）に、元に戻るか（設計書の 4.6、12章の32番） | 0.3.0 を出す前。Linux は、取る権限のある PC で。Windows は、Npcap を入れた PC で、手で | Linux では、`start` の前、取っている間、`stop` の後（強制的に止めたときも）に、`ip -d link show <口>` の `promiscuity` の数を見る。Windows では、同じときに、PowerShell の `Get-NetAdapter -Name <口>` の結果の `PromiscuousMode` を見る |
 | SKILL.md を変えた後の、AI を動かす試験（0.2.0 からある5つと、キャプチャを取る6つ。設計書の 9.7） | 0.3.0 を出す前。手で | Claude Code で動かす。GitHub Copilot CLI では、上の行のとおり、利用者の PC で動かす |
