@@ -76,49 +76,6 @@ jobs:
           "Administrator: " + $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
           $found = Get-Command tshark -ErrorAction SilentlyContinue
           "tshark on PATH: " + $(if ($found) { $found.Source } else { "(not found)" })
-      # 一時的な計測（0.3.0 のキャプチャを取る操作の設計のため）。テストではない。合否には関わらない。計測が済んだら消す
-      - name: 計測：キャプチャ（Windows）
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        timeout-minutes: 10
-        run: python -B tests/probe/win_capture_probe.py
-      - name: 計測：引数の渡り方（Windows、PowerShell 7）
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: pwsh
-        run: python -B tests/probe/argv_echo.py --interface '\Device\NPF_{4D36E972-E325-11CE-BFC1-08002BE10318}' --capture-filter 'net 10.0.0.0/8 and not port 22' --capture-filter 'tcp[13] & 2 != 0' --interface '\\.\pipe\wsa-x'
-      - name: 計測：引数の渡り方（Windows、Windows PowerShell 5.1）
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: powershell
-        run: python -B tests/probe/argv_echo.py --interface '\Device\NPF_{4D36E972-E325-11CE-BFC1-08002BE10318}' --capture-filter 'net 10.0.0.0/8 and not port 22' --capture-filter 'tcp[13] & 2 != 0' --interface '\\.\pipe\wsa-x'
-      - name: 計測：引数の渡り方（Windows、Git Bash）
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: bash
-        run: python -B tests/probe/argv_echo.py --interface '\Device\NPF_{4D36E972-E325-11CE-BFC1-08002BE10318}' --capture-filter 'net 10.0.0.0/8 and not port 22' --capture-filter 'tcp[13] & 2 != 0' --interface '\\.\pipe\wsa-x'
-      - name: 計測：改行と、写しの指紋
-        continue-on-error: true
-        shell: bash
-        run: |
-          git config --show-origin --get-all core.autocrlf || echo "core.autocrlf not set"
-          python -B -c "import hashlib;p='skills/wireshark-analysis/scripts/wireshark_analysis.py';d=open(p,'rb').read();print('CRLF in checkout:', b'\r\n' in d);print('sha256(LF):', hashlib.sha256(d.replace(b'\r\n',b'\n')).hexdigest())"
-      - name: 計測：キャプチャの権限（Linux）
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        timeout-minutes: 10
-        run: |
-          set +e
-          id; getcap /usr/bin/dumpcap || true; dumpcap --version | head -1
-          dumpcap -D -M
-          python3 -B tests/probe/fifo_probe.py "$(mktemp -d)"
-          dumpcap -i lo -a duration:1 -a filesize:1000 -q -w /tmp/np.pcapng; echo "non-root before setcap: exit=$?"
-          sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap; getcap /usr/bin/dumpcap
-          (sleep 1; python3 -B -c "import socket,time;s=socket.socket(2,2);[(s.sendto(b'x',('127.0.0.1',50990)),time.sleep(0.01)) for _ in range(5)]") &
-          dumpcap -i lo -f "udp port 50990" -a duration:3 -a filesize:1000 -q -w /tmp/lo.pcapng; echo "after setcap: exit=$?"
-          capinfos -c -M /tmp/lo.pcapng
-          ls -l /tmp/lo.pcapng
-          sudo setcap -r /usr/bin/dumpcap; getcap /usr/bin/dumpcap || true
       - name: スキルのテスト
         working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
         run: python -m unittest discover -s tests -v
