@@ -95,8 +95,9 @@ STATE_KEYS = ("pid", "identity", "file", "interface", "capture_filter", "started
 # キャプチャのファイルの名前の形（capture-YYYYMMDD-HHMMSS.pcapng。同じ名前があるときは、-2、-3、… が付く）。
 # 記録の file の名前の部分を、re.fullmatch で、この形と比べる
 CAPTURE_FILE_PATTERN = r"capture-[0-9]{8}-[0-9]{6}(-[0-9]+)?\.pcapng"
-# 記録の時刻（started_at と、結果の stopped_at）の形。PC の時間帯の ISO 8601 で、秒まで、時差を付ける
-TIME_PATTERN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}"
+# 記録の時刻（started_at と、結果の stopped_at）の形。PC の時間帯の ISO 8601 で、秒まで、時差を付ける。
+# 時差は、±HH:MM か、秒まである ±HH:MM:SS である。秒まである形は、時差に秒の端数がある時間帯で、isoformat が書く
+TIME_PATTERN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}(:[0-9]{2})?"
 # 止まった理由（記録の結果の reason）は、この5つのどれかである
 REASONS = ("stop", "duration", "time_limit", "size_limit", "other")
 
@@ -148,9 +149,12 @@ PICK_FROM_LIST = "interfaces で取る口の一覧を見て、その name を、
 BAD_CAPTURE_FILTER = ("dumpcap が、取る条件（キャプチャフィルタ）を受け付けませんでした。"
                       "取る条件は、表示フィルタとは書き方が違います（例：host 10.0.0.1 and port 80）。"
                       "dumpcap のメッセージを見て、--capture-filter を直してください。")
-# ほかの start のロックがあるときの文（F24）。stop は勧めない。ほかの start が、まだ記録を書き終えていないことがある
+# ほかの start のロックがあるときの文（F24）。stop は勧めない。ほかの start が、まだ記録を書き終えていないことがある。
+# 前の start が、強制的に止められて、ロックだけが残ったときにも出る。終わりの2つの文は、そのときのためである。
+# 「1分」は、LOCK_STALE_SECONDS のことである（残ったロックは、60 秒たてば、次の start が取り直す）
 START_IN_PROGRESS = ("この作業フォルダでは、ほかの start が、いま、キャプチャを取り始めているところです。"
-                     "一度に取れるのは、1つだけです。少し待ってから、status で確かめてください。")
+                     "一度に取れるのは、1つだけです。少し待ってから、status で確かめてください。"
+                     "前の start が途中で止められたときも、こうなります。そのときは、1分ほど待つと、取り始められます。")
 # 取り始めに失敗した start の message の中の文。0 バイトでないファイルが残ったときは、残ったファイルの文に置き換える
 NOT_CAPTURED = "キャプチャは取っていません。"
 # stop が、記録に入っていた結果を返すときに、message の初めに付ける文
@@ -1164,17 +1168,19 @@ def windows_created(kernel, handle):
 
 
 def linux_process(pid):
-    """Linux の /proc/<pid>/stat から、(状態, かっこで囲んだ名前, 起動した時刻) を返す。読めないときは None。
+    """Linux の /proc/<pid>/stat から、(状態, かっこで囲んだ名前, 起動した時刻, プロセスグループの番号, セッションの番号) を返す。
 
+    読めないときは None を返す。
     名前は、空白やかっこを含むことがある。だから、最後の ) より後ろを空白で分け、その先頭を 3 番目の値として数える。
-    起動した時刻は 22 番目の値で、分けた並びの添字 19 である。
+    起動した時刻は 22 番目の値で、分けた並びの添字 19 である。同じ数え方で、プロセスグループの番号は 5 番目の値（添字 2）、
+    セッションの番号は 6 番目の値（添字 3）である（設計書の 3.10）。
     """
     try:
         with open(f"/proc/{pid}/stat", "rb") as file:
             stat = file.read()
         close = stat.rindex(b")")
         rest = stat[close + 1:].split()
-        return rest[0], stat[stat.index(b"("):close + 1], int(rest[19])
+        return rest[0], stat[stat.index(b"("):close + 1], int(rest[19]), int(rest[2]), int(rest[3])
     except (OSError, ValueError, IndexError):
         return None
 
@@ -1206,6 +1212,10 @@ def capture_is_running(state):
     """記録の dumpcap が動いていて、しかも、記録のものと同じプロセスなら True を返す（設計書の 6章）。
 
     プロセスの番号だけでは決めない。番号は使い回されるので、名前と、起動した時刻（Linux では、-w の場所も）を確かめる。
+    Linux では、自分のセッションと、自分のプロセスグループの先頭であること（プロセスグループの番号も、セッションの番号も、
+    pid と同じ）も確かめる。start は、dumpcap を、新しいセッションで動かすので、いつも、この形である。Linux の stop は、
+    止める指示を、記録の pid のプロセスグループの全体に送る。この形なら、そのグループにいるのは、start が動かしたものと、
+    その子だけである。この形でないプロセスのグループには、関係のないプロセスがいることがあるので、送らない。
     合わないプロセスは、止まったとみなす。ほかのプロセスに、止める指示を送らないためである。
     Linux と Windows のほかの OS では、確かめる手段がないので、いつも False を返す。OS は、呼ばれるたびに見る。
     """
@@ -1220,6 +1230,8 @@ def capture_is_running(state):
         # Z は、終わって、親に片付けられるのを待っている状態である。os.kill(pid, 0) は、この状態でも成功するので使わない
         if found is None or found[0] == b"Z" or found[1] != b"(dumpcap)" or found[2] != identity:
             return False
+        if found[3] != pid or found[4] != pid:
+            return False  # 自分のプロセスグループと、自分のセッションの先頭でない。start が動かした形ではない
         if not isinstance(state.get("file"), str):
             return False  # 記録の file が文字列でなければ、-w の値と合わない。文字列でない値は、場所の関数に渡さない
         try:
@@ -1347,9 +1359,18 @@ def has_file_line(log):
 
 
 def start_failure(log, interface):
-    """取り始める前に終わった dumpcap のログの文で、失敗を分ける（F20〜F23、F27）。終了コードは、どれも同じなので見ない。"""
+    """取り始める前に終わった dumpcap のログの文で、失敗を分ける（F20〜F23、F27）。終了コードは、どれも同じなので見ない。
+
+    見る順は、F23、F20、F21、F22、F27 である（設計書の 4.6 の表）。
+    """
+    # F23 を、いちばん先に見る。dumpcap は、取る条件の誤りの文に、利用者が書いた取る条件を、そのまま書く。
+    # ほかの失敗の言葉を先に見ると、取る条件に npcap.com などと書いただけで、取る条件の誤りが、その失敗になる。
+    # Npcap がないときの dumpcap の文には、Invalid capture filter はないので、Npcap がないときは、F20 のままである
+    if "Invalid capture filter" in log:  # F23（REQ-914）
+        return Stop(2, BAD_CAPTURE_FILTER, dumpcap_message=log)
     # F20 は、取る口の一覧（list_interfaces）と同じ、2つの言葉で見分ける。Npcap という言葉だけでは、F20 にしない。
-    # Windows の口の名前には、Npcap が入ることがあり（Npcap Loopback Adapter）、dumpcap は、その名前をログに書く
+    # Windows の口の名前には、Npcap が入ることがあり（Npcap Loopback Adapter）、dumpcap は、その名前をログに書く。
+    # Npcap がないときの dumpcap は、could not be initiated も書くので、F22 より先に見る
     if "wpcap.dll" in log or "npcap.com" in log:  # F20
         return Stop(2, NO_NPCAP, dumpcap_message=log)
     if "You do not have permission to capture" in log:  # F21。権限を変えるコマンドは、動かさない（REQ-917）
@@ -1364,16 +1385,41 @@ def start_failure(log, interface):
     if any(words in log for words in ("There is no device named", "There is no interface with that adapter index",
                                       "could not be initiated")):  # F22
         return Stop(2, f"取る口 {cut(interface)} が見つからないか、使えません。" + PICK_FROM_LIST, dumpcap_message=log)
-    if "Invalid capture filter" in log:  # F23（REQ-914）
-        return Stop(2, BAD_CAPTURE_FILTER, dumpcap_message=log)
     return Stop(1, "dumpcap が、思わぬ終わり方をしました。" + NOT_CAPTURED + "dumpcap のメッセージを見てください。",
                 dumpcap_message=log)  # F27
+
+
+def end_started_program(process):
+    """start が動かしたプログラムを、強制的に止めて、終わるのを、最長で STOP_WAIT 秒待つ（設計書の 4.6 の、片づけの 1）。
+
+    まだ動いているとき（Popen.poll() が None）にだけ呼ぶ。動かした Popen を持っているので、プロセスを確かめずに止められる。
+    Linux では、プロセスグループごと止める（os.killpg）。dumpcap は、新しいセッションで動かしたので（launch）、
+    動かしたプロセスの番号が、そのまま、プロセスグループの番号である。そのグループにいるのは、start が動かしたものと、
+    その子だけである。見つけた dumpcap が、本物の dumpcap を子として動かす包みでも、子の dumpcap が残らない。
+    Popen.kill() は、使わない（包みだけが終わる。中で、os.kill を呼ぶ）。os.killpg は、呼ぶたびに、os から引く。
+    もう終わっていたとき（ProcessLookupError）は、何もしない。ほかの誤りは、受け止めない（思わぬ誤りの F16 になる）。
+    Windows では、Popen.kill() で止める。終わるのは、start が動かしたプロセスだけである。
+    待っても終わらなくても、先へ進む。
+    """
+    if sys.platform == "win32":
+        process.kill()
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        process.wait(timeout=STOP_WAIT)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def wait_until_ready(process, log_path, interface):
     """dumpcap が取り始めるのを、50 ミリ秒ごとに見て、最長で READY_TIME_LIMIT 秒待つ。
 
     取り始めた印は、ログの File: の行である。取り始めずに終わったときと、時間切れのときは、Stop を起こす。
+    時間切れのときは、ここで、動かしたプログラムを止める（止め方は、片づけの 1 と同じ）。片づけに任せると、Linux で、
+    包みだけが先に終わったときに、片づけが何もせず、包みの子の dumpcap が残る。
     """
     deadline = time.monotonic() + READY_TIME_LIMIT
     while True:
@@ -1385,12 +1431,7 @@ def wait_until_ready(process, log_path, interface):
                 return  # 取り始めた後で終わったときも、取り始めたとする。終わった訳は、stop と status が返す
             raise start_failure(log, interface)
         if time.monotonic() >= deadline:  # F27
-            # 動かした Popen を持っているので、プロセスを確かめずに止められる
-            process.kill()
-            try:
-                process.wait(timeout=STOP_WAIT)
-            except subprocess.TimeoutExpired:
-                pass
+            end_started_program(process)
             raise Stop(1, f"dumpcap が、{READY_TIME_LIMIT} 秒たっても、取り始めませんでした。dumpcap を止めました。"
                           + NOT_CAPTURED + "取る口を確かめてください。", dumpcap_message=read_text(log_path))
         time.sleep(0.05)
@@ -1431,7 +1472,9 @@ def undo_start(folder, progress, error):
     """取り始めに失敗した start の片づけの 1〜3（設計書の 4.6）。error は、起きた例外である。
 
     この順にする。dumpcap が動いている間は、ファイルの大きさが変わるからである。
-    1. 動かした dumpcap が、まだ動いていれば止める。動かした Popen を持っているので、プロセスを確かめずに止められる。
+    1. 動かした dumpcap が、まだ動いていれば止める（end_started_program。Linux では、プロセスグループごと）。
+       止めるところが誤りを起こしたときは、受け止めない。2 と 3 は、しない（dumpcap が、まだ動いているかもしれず、
+       新しい記録が残っていれば、stop で止められる）。ロックは、do_start が消す。
     2. 新しいキャプチャの記録を書いていたら、記録を、前の記録に戻す。前の記録が「ない」なら、記録を消す。
        戻せなくても、先へ進む（止めた dumpcap を指す、新しい記録が残る）。
     3. 押さえたファイルが 0 バイトのままなら、消す。消すのは、自分で押さえた、0 バイトのファイルだけである。
@@ -1440,11 +1483,7 @@ def undo_start(folder, progress, error):
     """
     process = progress["process"]
     if process is not None and process.poll() is None:
-        process.kill()
-        try:
-            process.wait(timeout=STOP_WAIT)
-        except subprocess.TimeoutExpired:
-            pass
+        end_started_program(process)
     if progress["written"]:
         try:
             if progress["previous"] is None:
@@ -1714,7 +1753,15 @@ def wait_while(still, seconds):
 
 
 def stop_on_linux(folder, state):
-    """Linux で、記録の dumpcap を止める。止める指示（SIGINT）を2回まで送り、止まらなければ、強制的に止める（SIGKILL）。"""
+    """Linux で、記録の dumpcap を止める。止める指示（SIGINT）を2回まで送り、止まらなければ、強制的に止める（SIGKILL）。
+
+    どの指示も、os.kill ではなく、os.killpg で、記録の pid のプロセスグループの全体に送る（設計書の 4.7）。
+    記録の dumpcap は、自分のセッションと、自分のプロセスグループの先頭であることを、確かめてある（capture_is_running）。
+    だから、記録の pid は、そのまま、プロセスグループの番号で、そのグループにいるのは、start が動かしたものと、その子だけである。
+    見つけた dumpcap が、本物の dumpcap を子として動かす包みでも、子の dumpcap に、同じ指示が届く。
+    os.killpg は、呼ぶたびに、os から引く（テストが、差し替えて、送る順を見る）。もう終わっていたとき
+    （ProcessLookupError）は、止まったとする。ほかの誤り（送る権限がない、など）は、受け止めない（F16 になる）。
+    """
     def running():
         return capturing(state, folder)
     if not running():
@@ -1725,7 +1772,7 @@ def stop_on_linux(folder, state):
     mark_stop_sent(folder, state)
     for sign in (signal.SIGINT, signal.SIGINT, signal.SIGKILL):
         try:
-            os.kill(state["pid"], sign)  # 直前に「取っている」を確かめたプロセスにだけ送る
+            os.killpg(state["pid"], sign)  # 直前に「取っている」を確かめた dumpcap の、プロセスグループにだけ送る
         except ProcessLookupError:
             return  # もう終わっていた。止まったとする
         if not wait_while(running, STOP_WAIT):

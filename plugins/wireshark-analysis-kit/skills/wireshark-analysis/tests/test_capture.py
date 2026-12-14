@@ -3,7 +3,8 @@
 確かめることは、設計書（docs/design/design.md）の 9.4 の表（test_capture.py の3つのクラス）にある。
 テストのやり方（取る口、パイプ、偽の dumpcap、差し替え、後片付け、飛ばすとき）は、設計書の 9.1 にある。
 テストが頼るスクリプトの作り（main、subprocess.run、subprocess.Popen、list_interfaces、find_dumpcap、
-capture_is_running、process_identity、now、sys.platform、CAPTURE_TIME_LIMIT や LOCK_NAME などの定数）も、設計書の 9.1 の表にある。
+capture_is_running、process_identity、now、sys.platform、os.killpg と os.kill、os.open、os.makedirs、
+CAPTURE_TIME_LIMIT や LOCK_NAME などの定数）も、設計書の 9.1 の表にある。
 この作りがスクリプトにないときは、差し替える所で、テストを失敗にする（seam）。
 
 動かし方（スキルのフォルダで）：
@@ -29,8 +30,14 @@ capture_is_running、process_identity、now、sys.platform、CAPTURE_TIME_LIMIT 
 そこで、偽の dumpcap で、取り始めに成功するはずの start は、どれも、capture_is_running を「偽物を見分ける包み」に差し替えて動かす
 （CaptureBase.recognising。設計書の 9.1）。包みを付けるのは、その start を動かす間だけである。
 包みを付けずに、動き続ける偽物で start を動かすのは、test_unrecognised_dumpcap_is_stopped と、同じ起こし方で
-F27 の文を見る test_capture_messages_explain_what_to_check だけである（capture_is_running を、テストが自分で、
-別のものに差し替えるところは、包みではない）。
+F27 の文を見る test_capture_messages_explain_what_to_check と、test_wrapper_child_is_stopped（Linux だけ。偽物を、
+subprocess.Popen の差し替えではなく、テストが作った包みのシェルスクリプトの子として動かす）だけである
+（capture_is_running を、テストが自分で、別のものに差し替えるところは、包みではない）。
+
+Linux の stop と、失敗した start は、動かした dumpcap のプロセスグループの全体に送る（os.killpg。設計書の 4.6、4.7）。
+start は、dumpcap を、新しいセッションで動かす（start_new_session=True）。差し替えた subprocess.Popen は、この引数を、変えずに
+本物に渡すので、偽物も、自分のプロセスグループの先頭になる。テストが、「記録の、動いている dumpcap」の代わりにするプロセスを、
+自分で動かすときも、Linux では、start_new_session=True を付ける（CaptureBase.sleeper。設計書の 9.1）。
 
 テストが置く記録は、設計書の 3.10 の表の「読むときに確かめること」に、どの項目も合わせる（わざと合わない値を置くテストのほかは）。
 記録の file の名前の部分は、capture-YYYYMMDD-HHMMSS.pcapng の形にする（make_state、FIXED_NAME）。
@@ -40,7 +47,8 @@ LoopbackCaptureTest は、取れない PC では、初めの start の失敗の�
 Linux で取る権限がないときは、start が F21 を返すことを確かめてから飛ばす。
 Windows で Npcap がないときは、start が F20 を返すこと（終了コード 2、dumpcap_message がある、message に Npcap がある、
 キャプチャのファイルも記録もできない）を確かめてから飛ばす。黙って合格にしない。
-パイプで取るテスト（TakeCaptureTest）と、失敗のテスト（CaptureFailureTest）は、飛ばさない。
+パイプで取るテスト（TakeCaptureTest）と、失敗のテスト（CaptureFailureTest）は、飛ばさない。ただし、TakeCaptureTest の
+test_wrapper_child_is_stopped だけは、Linux のプロセスグループの決まりを確かめるテストなので、Windows では、理由を書いて飛ばす。
 """
 import contextlib
 import datetime
@@ -54,6 +62,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -80,7 +89,7 @@ NO_CONFIG = os.path.join(SKILL, "no-wireshark-config")
 
 # OS は、読み込んだときの値で決める。sys.platform を darwin に差し替えるテストがあるからである（設計書の 9.1）
 IS_WINDOWS = sys.platform == "win32"
-IS_LINUX = sys.platform.startswith("linux")  # Linux の stop だけが、os.kill で送る（設計書の 4.7、9.1）
+IS_LINUX = sys.platform.startswith("linux")  # Linux の stop だけが、os.killpg で送る（設計書の 4.7、9.1）
 DUMPCAP_NAME = "dumpcap.exe" if IS_WINDOWS else "dumpcap"
 TSHARK_NAME = "tshark.exe" if IS_WINDOWS else "tshark"
 # Npcap があるかは、%SystemRoot%\System32\Npcap のフォルダがあるかで見分ける（設計書の 9.1、実測の記録の M29）
@@ -141,7 +150,7 @@ WORDS = {
     "F19": ["dumpcap"], "F20": ["Npcap"], "F21": ["権限"], "F22": ["interfaces"], "F23": ["--capture-filter"],
     "F24": ["stop"], "F25": ["stop"], "F26": ["止めるキャプチャ"], "F27": ["dumpcap"], "F28": [".capture.json"],
     "F29": ["作業フォルダ"], "F30": ["Windows", "Linux"],
-    "F24-lock": ["status", "取り始めているところ"], "F27-unrecognised": ["dumpcap", "見分けられません"],
+    "F24-lock": ["status", "取り始めているところ", "1分"], "F27-unrecognised": ["dumpcap", "見分けられません"],
     "F29-link": ["作業フォルダ", "リンク"],
 }
 # start が失敗して、0 バイトでないファイルが残ったときの message の目印と、残らなかったときの文（設計書の 3.9、4.6）
@@ -213,8 +222,11 @@ if IS_WINDOWS:
     TerminateProcess = _api("TerminateProcess", wintypes.BOOL, wintypes.HANDLE, wintypes.UINT)
     INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
-# 差し替える前の、本物の subprocess.Popen と subprocess.run と os.kill
+# 差し替える前の、本物の subprocess.Popen と subprocess.run と os.kill と os.killpg と os.open と os.makedirs。
+# テストが、自分で動かしたプロセスを止めるときと、差し替えた包みが、本物に渡すときに使う
 REAL_POPEN, REAL_RUN, REAL_KILL = subprocess.Popen, subprocess.run, os.kill
+REAL_KILLPG = getattr(os, "killpg", None)  # Windows の os には、killpg がない
+REAL_OPEN, REAL_MAKEDIRS = os.open, os.makedirs
 
 
 @functools.lru_cache(maxsize=None)
@@ -238,7 +250,8 @@ def script():
     module = load(SCRIPT)
     if not ORIGINAL:
         ORIGINAL.update({name: getattr(module, name, None)
-                         for name in ("capture_is_running", "list_interfaces", "find_dumpcap")})
+                         for name in ("capture_is_running", "list_interfaces", "find_dumpcap",
+                                      "process_identity")})
     return module
 
 
@@ -640,7 +653,7 @@ def stop_child(call):
         return
     if child_running(call):
         with contextlib.suppress(ProcessLookupError):
-            os.kill(call.pid, signal.SIGKILL)
+            REAL_KILL(call.pid, signal.SIGKILL)
     deadline = time.monotonic() + 5
     while child_running(call) and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -662,6 +675,71 @@ def child_finished(call):
         return os.waitid(os.P_PID, call.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
     except ChildProcessError:  # もう片付けられている
         return True
+
+
+def proc_stat(pid):
+    """Linux で、/proc/<pid>/stat を読んで、(名前, 状態, 親の番号, プロセスグループの番号, セッションの番号) を返す。
+
+    読めないとき（プロセスがないとき）は None。名前は、かっこの中の文字である。その後ろの値は、最後の ) の後ろを、空白で分けて数える
+    （状態は 3 番目、親は 4 番目、プロセスグループは 5 番目、セッションは 6 番目の値。設計書の 3.10 の数え方）。
+    """
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            head, tail = f.read().rsplit(b")", 1)
+        values = tail.split()
+        return (head.split(b"(", 1)[1].decode("utf-8", "replace"), values[0].decode("ascii"),
+                int(values[1]), int(values[2]), int(values[3]))
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def proc_numbers():
+    """Linux で、/proc にあるプロセスの番号を返す。"""
+    return [int(name) for name in os.listdir("/proc") if name.isdigit()]
+
+
+def proc_ended(pid):
+    """Linux で、プロセスが終わったかを、/proc で見る（設計書の 9.1 の「Linux の、プロセスグループの決まり」の (3)）。
+
+    /proc/<番号>/stat がないか、その状態（3 番目の値）が Z なら、終わったとする。親をなくしたプロセスは、終わった後も、
+    片付けられるまで、Z の状態で /proc に残ることがある。
+    """
+    found = proc_stat(pid)
+    return found is None or found[1] == "Z"
+
+
+def group_members(group):
+    """Linux で、プロセスグループ（stat の 5 番目の値）が group で、状態が Z でないプロセスの番号を返す。"""
+    found = []
+    for pid in proc_numbers():
+        got = proc_stat(pid)
+        if got is not None and got[3] == group and got[1] != "Z":
+            found.append(pid)
+    return found
+
+
+def children_of(parent):
+    """Linux で、親（stat の 4 番目の値）が parent のプロセスの番号を返す。"""
+    return [pid for pid in proc_numbers() if (proc_stat(pid) or (None, None, None))[2] == parent]
+
+
+def processes_with_argument(*paths):
+    """Linux で、引数の並び（/proc/<番号>/cmdline）に、paths のどれかがあるプロセスの番号を返す。
+
+    paths は、テストが、一時フォルダに作ったファイル（包みのシェルスクリプト、偽の dumpcap）の場所である。
+    だから、見つかるのは、テストが動かしたプロセスだけである（後片付けで、これだけを止める。設計書の 9.1）。
+    """
+    wanted = {os.fsencode(path) for path in paths}
+    found = []
+    for pid in proc_numbers():
+        try:
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                arguments = f.read().split(b"\0")
+        except OSError:
+            continue
+        if wanted.intersection(arguments):
+            found.append(pid)
+    return found
 
 
 def read_quietly(path):
@@ -794,13 +872,13 @@ def stop_by_state(state):
             CloseHandle(handle)
         return
     with contextlib.suppress(ProcessLookupError):
-        os.kill(state["pid"], signal.SIGINT)
+        REAL_KILL(state["pid"], signal.SIGINT)
     deadline = time.monotonic() + 5
     while real_running(state) and time.monotonic() < deadline:
         time.sleep(0.05)
     if real_running(state):
         with contextlib.suppress(ProcessLookupError):
-            os.kill(state["pid"], signal.SIGKILL)
+            REAL_KILL(state["pid"], signal.SIGKILL)
 
 
 def remove_tree(path):
@@ -946,12 +1024,16 @@ class RunSpy:
 
 
 class KillSpy:
-    """Linux で、スクリプトの os.kill を包む（設計書の 9.1 の os.kill の差し替え。CaptureBase.kill_seam で差し替える）。
+    """スクリプトの os.killpg と os.kill の両方を、1つの包みで包む（設計書の 9.1。CaptureBase.kill_seam で差し替える）。
 
-    渡された番号とシグナルを、calls に覚える。最初の SIGINT の呼び出しの中で、記録（folder の .capture.json）を読み、
-    その stop_sent を stop_sent_at_signal に入れる（記録を書くのが、最初の指示を送るより前かを見る。設計書の 4.7 の 3 の 2）。
+    どちらの名前で呼ばれたか（"killpg" か "kill"）と、渡された番号とシグナルを、calls に (名前, 番号, シグナル) で覚える。
+    Linux の stop が送るのは、os.killpg だけである（記録の dumpcap のプロセスグループの全体に送る。設計書の 4.7）。
+    stop を動かす間に、os.kill の呼び出しを覚えたら、テストは失敗にする（named("kill") が空であることを見る）。
+    「os.killpg も os.kill も呼ばれない」は、calls が空であることである。
+    最初の SIGINT の呼び出しの中で、記録（folder の .capture.json）を読み、その stop_sent を stop_sent_at_signal に入れる
+    （記録を書くのが、最初の指示を送るより前かを見る。設計書の 4.7 の 3 の 2）。
     on_sigint を渡すと、最初の SIGINT のときに呼ぶ（ログに最後の数の行を書いて、dumpcap が止まったことにするため）。
-    real が真なら、本物の os.kill を呼ぶ。偽なら、何も送らない（眠るだけのプロセスを、止めずに残す）。
+    real が真なら、呼ばれた名前の本物（os.killpg か os.kill）を呼ぶ。偽なら、何も送らない（眠るだけのプロセスを、止めずに残す）。
     記録の pid（pid）のほかの番号が渡されたら、本物を呼ばずに strangers に覚える。テストは、strangers が空なことを確かめる。
     """
 
@@ -959,17 +1041,29 @@ class KillSpy:
         self.folder, self.pid, self.real, self.on_sigint = folder, pid, real, on_sigint
         self.calls, self.strangers, self.stop_sent_at_signal = [], [], []
 
-    def __call__(self, pid, sig):
-        self.calls.append((pid, sig))
+    def function(self, name):
+        """os の name（"killpg" か "kill"）の代わりに置く関数を返す。"""
+        def spy(pid, sig):
+            return self.called(name, pid, sig)
+        return spy
+
+    def named(self, name):
+        """name（"killpg" か "kill"）で呼ばれた呼び出しを、(番号, シグナル) の並びで返す。"""
+        return [(pid, sig) for called, pid, sig in self.calls if called == name]
+
+    def called(self, name, pid, sig):
+        self.calls.append((name, pid, sig))
         if pid != self.pid:
-            self.strangers.append((pid, sig))
+            self.strangers.append((name, pid, sig))
             return None
         if sig == signal.SIGINT and not self.stop_sent_at_signal:
             state = read_state(self.folder)
             self.stop_sent_at_signal.append(state.get("stop_sent") if isinstance(state, dict) else None)
             if self.on_sigint is not None:
                 self.on_sigint()
-        return REAL_KILL(pid, sig) if self.real else None
+        if not self.real:
+            return None
+        return (REAL_KILLPG if name == "killpg" else REAL_KILL)(pid, sig)
 
 
 class PipeWriter:
@@ -1131,7 +1225,8 @@ class PipeWriter:
 # 取り始めに成功する偽物は、まず File: <-w の値> と改行を、標準エラー出力（スクリプトが渡したログ）に書き、
 # その後で、キャプチャのファイルを書く。取り始めに失敗する偽物は、-w のファイルを開かずに、決まった文を書いて終わる。
 # DELAY は、初めに待つ秒数（start が、取り始めるのを待つ間を作る）。FIRST は、File: の行より先に、-w のファイルに書いて閉じる
-# バイトである（dumpcap が見出しを書いた後で、start が失敗した形を作る。test_unrecognised_dumpcap_is_stopped だけが使う）
+# バイトである（dumpcap が見出しを書いた後で、start が失敗した形を作る。test_unrecognised_dumpcap_is_stopped だけが使う）。
+# PID_FILE は、初めに、自分のプロセスの番号を書くファイルの場所である（test_wrapper_child_is_stopped だけが使う。ほかは空）
 FAKE_DUMPCAP = '''
 import os
 import signal
@@ -1140,6 +1235,9 @@ import time
 
 args = sys.argv[1:]
 target = args[args.index("-w") + 1] if "-w" in args else ""
+if PID_FILE:  # 初めに、自分のプロセスの番号を、テストが決めたファイルに書く
+    with open(PID_FILE, "w", encoding="ascii") as f:
+        f.write(str(os.getpid()))
 if IGNORE_STOP:  # 止める指示を無視する（Linux では SIGINT、Windows では SIGBREAK）
     signal.signal(signal.SIGBREAK if os.name == "nt" else signal.SIGINT, signal.SIG_IGN)
 if DELAY:
@@ -1205,15 +1303,79 @@ class CaptureBase(unittest.TestCase):
             self.fail("スクリプトに %s がありません（設計書の 9.1 の作りが、まだありません）" % name)
         return getattr(module, name)
 
+    @contextlib.contextmanager
     def kill_seam(self, spy):
-        """Linux の stop が送る os.kill を、spy（KillSpy）に差し替える（設計書の 9.1）。
+        """スクリプトの os.killpg と os.kill の両方を、spy（KillSpy）に差し替える（設計書の 9.1）。
 
-        スクリプトは、呼ぶたびに、読み込んだ os の kill を引く。os は、テストとスクリプトで同じものなので、
+        スクリプトは、呼ぶたびに、読み込んだ os の killpg を引く。os は、テストとスクリプトで同じものなので、
         差し替えは、テストのプロセスの全体に効く。with を出たら、必ず元に戻る（mock.patch）。
+        Windows の os には、killpg がない。作って差し替える（create=True）。with を出ると、なくなる。
         """
         if getattr(script(), "os", None) is not os:
-            self.fail("スクリプトが、os を読み込んでいません（設計書の 9.1 の os.kill の差し替え）")
-        return mock.patch.object(os, "kill", spy)
+            self.fail("スクリプトが、os を読み込んでいません（設計書の 9.1 の os.killpg と os.kill の差し替え）")
+        with mock.patch.object(os, "killpg", spy.function("killpg"), create=True), \
+                mock.patch.object(os, "kill", spy.function("kill")):
+            yield spy
+
+    def os_seam(self, name, replacement):
+        """スクリプトの os の name（open か makedirs）を、replacement に差し替える（設計書の 9.1）。
+
+        スクリプトは、ロックのファイルを os.open で、wireshark-captures/ を os.makedirs で作り、どちらも、呼ぶたびに os から引く。
+        os は、テストとスクリプトで同じものなので、差し替えは、テストのプロセスの全体に効く。replacement は、テストの決めた場所の
+        ほかの呼び出しを、本物（REAL_OPEN、REAL_MAKEDIRS）に渡す。with を出たら、必ず元に戻る（mock.patch）。
+        """
+        if getattr(script(), "os", None) is not os:
+            self.fail("スクリプトが、os を読み込んでいません（設計書の 9.1 の os.%s の差し替え）" % name)
+        return mock.patch.object(os, name, replacement)
+
+    def wait_until(self, check, limit, message):
+        """check() が真になるまで、最長で limit 秒待つ。ならなければ、message（文字列か、文字列を返す関数）で、失敗にする。"""
+        deadline = time.monotonic() + limit
+        while not check():
+            if time.monotonic() > deadline:
+                self.fail(message() if callable(message) else message)
+            time.sleep(0.02)
+
+    def wrapper_script(self, body):
+        """包みのシェルスクリプト（設計書の 9.1 の「Linux の、プロセスグループの決まり」の (2)）を作る。その場所を返す。
+
+        一時フォルダの中の、作業フォルダでないフォルダに、dumpcap という名前で作り、動かせる権限（0o700）を付ける。
+        1行目は #!/bin/sh で、その後ろに body を書く。Linux では、このスクリプトを動かしたプロセスの名前は、dumpcap になる。
+        本物の dumpcap は、動かさない。body が動かすのは、偽の dumpcap か、眠るだけのコマンドだけである（REQ-920）。
+        """
+        base = os.path.join(self.tmp, "wrappers")
+        os.makedirs(base, exist_ok=True)
+        folder = os.path.join(base, "%d" % len(os.listdir(base)))
+        os.makedirs(folder)
+        path = os.path.join(folder, "dumpcap")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(path, 0o700)
+        return path
+
+    def sleeping_script(self, file, session):
+        """Linux で、dumpcap という名前の、眠り続けるだけのシェルスクリプト（exec は使わない）を、引数に -w と file を付けて動かす。
+
+        session が真なら、start_new_session=True を付ける（自分のセッションと、自分のプロセスグループの先頭になる）。
+        偽なら、付けない（テストのプロセスグループの中にいて、自分のグループの先頭でない）。設計書の 9.1、9.4。
+        後片付けで、テストが止める。スクリプトと、その子（sleep）だけを止める。Popen のものを返す。
+        """
+        path = self.wrapper_script("sleep 60\nexit 0\n")
+        process = REAL_POPEN([path, "-w", file], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=session)
+
+        def stop():
+            if process.poll() is None:  # まだ片付けていないので、番号は、使い回されていない
+                children = children_of(process.pid)  # スクリプトが動かした sleep
+                with contextlib.suppress(ProcessLookupError):
+                    REAL_KILL(process.pid, signal.SIGKILL)
+                for child in children:
+                    with contextlib.suppress(ProcessLookupError):
+                        REAL_KILL(child, signal.SIGKILL)
+            process.wait(timeout=5)
+
+        self.addCleanup(stop)
+        return process
 
     def symlink(self, target, path):
         """シンボリックリンクを作る。作れたら True、作れない PC（権限のない Windows など）では False を返す。"""
@@ -1267,7 +1429,8 @@ class CaptureBase(unittest.TestCase):
         """作業フォルダ folder に、ほかの start のロックを置く（設計書の 9.1、3.10）。ロックの場所を返す。
 
         wireshark-captures/ を作って、その中に、スクリプトの LOCK_NAME の名前の、空のファイルを作る。
-        age を渡すと、os.utime で、更新時刻を、いまより age 秒前にする。
+        age を渡すと、os.utime で、更新時刻を、いまより age 秒前にする。age が負なら、いまより先の時刻になる
+        （−3600 なら、1 時間先。先の時刻のロック）。
         """
         captures = os.path.join(folder, CAPTURE_FOLDER)
         os.makedirs(captures, exist_ok=True)
@@ -1338,20 +1501,28 @@ class CaptureBase(unittest.TestCase):
             process.wait(timeout=0.5)
 
     def fake_dumpcap(self, message="", code=0, starts=True, capture=EMPTY_PCAPNG, ignore_stop=False,
-                     keep_running=False, writes_capture=True, delay=0, first=b""):
-        """偽の dumpcap（Python の小さなプログラム）のファイルを、作業フォルダの外に作る。その場所を返す。"""
+                     keep_running=False, writes_capture=True, delay=0, first=b"", pid_file=""):
+        """偽の dumpcap（Python の小さなプログラム）のファイルを、作業フォルダの外に作る。その場所を返す。
+
+        pid_file を渡すと、偽物は、初めに、自分のプロセスの番号を、そのファイルに書く（test_wrapper_child_is_stopped）。
+        """
         folder = os.path.join(self.tmp, "fakes")
         os.makedirs(folder, exist_ok=True)
         head = ("MESSAGE = %r\nCODE = %d\nSTARTS = %r\nCAPTURE = bytes.fromhex(%r)\nIGNORE_STOP = %r\nKEEP_RUNNING = %r\n"
-                "WRITES_CAPTURE = %r\nDELAY = %r\nFIRST = bytes.fromhex(%r)\n"
-                % (message, code, starts, capture.hex(), ignore_stop, keep_running, writes_capture, delay, first.hex()))
+                "WRITES_CAPTURE = %r\nDELAY = %r\nFIRST = bytes.fromhex(%r)\nPID_FILE = %r\n"
+                % (message, code, starts, capture.hex(), ignore_stop, keep_running, writes_capture, delay, first.hex(),
+                   pid_file))
         path = os.path.join(folder, "fake_dumpcap_%d.py" % len(os.listdir(folder)))
         with open(path, "w", encoding="utf-8") as f:
             f.write('"""偽の dumpcap（テストが作った。設計書の 9.1）。"""\n' + head + FAKE_DUMPCAP)
         return path
 
     def sleeper(self):
-        """dumpcap でないプロセス（time.sleep を続ける Python）を動かす。後片付けで、テストが止める。"""
+        """dumpcap でないプロセス（time.sleep を続ける Python）を動かす。後片付けで、テストが止める。
+
+        Linux では、start_new_session=True を付けて動かす（設計書の 9.1 の「Linux の、プロセスグループの決まり」の (1)）。
+        このプロセスを、「記録の、動いている dumpcap」の代わりにするテストがあるからである。
+        """
         options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                    if IS_WINDOWS else {"start_new_session": True})
         process = REAL_POPEN([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
@@ -1696,7 +1867,7 @@ class TakeCaptureTest(CaptureBase):
                     self.assertIs(result["capturing"], False)
                     # 止める指示は、送らない
                     if IS_LINUX:
-                        self.assertEqual(kills.calls, [], "os.kill が呼ばれました")
+                        self.assertEqual(kills.calls, [], "os.killpg か os.kill が呼ばれました")
                     if IS_WINDOWS:
                         self.assertEqual([cmd for cmd, options in runs.calls if isinstance(cmd, list) and "-c" in cmd],
                                          [], "止める指示を送る小さな Python が、動かされました")
@@ -1749,8 +1920,9 @@ class TakeCaptureTest(CaptureBase):
     def test_stop_returns_count_and_reason(self):
         """REQ-908、REQ-915、REQ-012：stop は、取るのを止めて、ファイルの場所、パケットの数、止まった理由を返す。
 
-        止める指示を送る前に、記録の stop_sent を書く（設計書の 4.7 の 3 の 2）。Linux では、スクリプトの os.kill を包んで
-        （設計書の 9.1）、最初の SIGINT の瞬間の記録を読む。Windows では、止める指示を送る小さな Python の subprocess.run の
+        止める指示を送る前に、記録の stop_sent を書く（設計書の 4.7 の 3 の 2）。Linux では、スクリプトの os.killpg と os.kill を
+        包んで（設計書の 9.1）、最初の SIGINT の瞬間の記録を読む。Linux の stop は、os.killpg で、記録の dumpcap のプロセス
+        グループに送る。os.kill は、呼ばない。Windows では、止める指示を送る小さな Python の subprocess.run の
         瞬間の記録を読む。Windows の小さな Python は、-I を付けて、スクリプトのフォルダで動かす（作業フォルダの ctypes.py を
         読み込まない。設計書の 4.7）。最後に、0.5 秒待つ間に止まった2つの形を、Linux だけで確かめる（stop_during_grace）。
         """
@@ -1776,11 +1948,13 @@ class TakeCaptureTest(CaptureBase):
             result = success(run_main("stop", cwd=self.work))
         elapsed = time.monotonic() - began
         if IS_LINUX:
-            # 最初の呼び出しは、(記録の pid, SIGINT) で、その瞬間に、記録の stop_sent は、もう true である。SIGKILL は送らない
-            self.assertEqual(kills.strangers, [], "記録の pid のほかのプロセスに、os.kill を呼びました")
-            self.assertEqual(kills.calls[:1], [(pid, signal.SIGINT)], kills.calls)
+            # 最初の呼び出しは、os.killpg の (記録の pid, SIGINT) で、その瞬間に、記録の stop_sent は、もう true である。
+            # SIGKILL は送らない。os.kill は、呼ばれない（Linux の stop は、プロセスグループに送る。設計書の 4.7）
+            self.assertEqual(kills.strangers, [], "記録の pid のほかの番号に、os.killpg か os.kill を呼びました")
+            self.assertEqual(kills.calls[:1], [("killpg", pid, signal.SIGINT)], kills.calls)
             self.assertEqual(kills.stop_sent_at_signal, [True], "止める指示を送る前に、記録の stop_sent を書いていません")
-            self.assertNotIn(signal.SIGKILL, [sig for number, sig in kills.calls])
+            self.assertNotIn(signal.SIGKILL, [sig for name, number, sig in kills.calls])
+            self.assertEqual(kills.named("kill"), [], "Linux の stop が、os.kill を呼びました（os.killpg だけを使う）")
         if IS_WINDOWS:
             helpers = [(cmd, options) for cmd, options in runs.calls if isinstance(cmd, list) and "-c" in cmd]
             self.assertTrue(helpers, "止める指示を送る小さな Python が、subprocess.run で動かされていません")
@@ -1822,7 +1996,7 @@ class TakeCaptureTest(CaptureBase):
         """0.5 秒（STOP_GRACE）待つ間に止まったときの stop を確かめる（設計書の 9.4 の test_stop_returns_count_and_reason）。
 
         記録の pid は、眠るだけのプロセスにする（止める指示が届けば、このプロセスが終わるので分かる）。
-        STOP_GRACE を 0.05 にし、os.kill を、覚えるだけで本物を呼ばない包み（KillSpy）にする。
+        STOP_GRACE を 0.05 にし、os.killpg と os.kill を、覚えるだけで本物を呼ばない包み（KillSpy）にする。
         capture_is_running は、1回目（取っているかを見たとき）だけ True を返す。2回目は、ログに最後の数の行を書いてから
         False を返す（3回目からも False）。
         (a) other_stop_sent が偽：長さが過ぎて、自分で止まった形。止める指示は送らず、stop_sent は false のまま、
@@ -1858,7 +2032,7 @@ class TakeCaptureTest(CaptureBase):
         with self.seam("capture_is_running", running), self.seam("STOP_GRACE", 0.05), self.kill_seam(kills):
             result = success(run_main("stop", cwd=folder))
         self.assertGreaterEqual(len(calls), 2, "0.5 秒待った後に、まだ取っているかを確かめていません")
-        self.assertEqual(kills.calls, [], "0.5 秒待つ間に止まったのに、止める指示が送られました")
+        self.assertEqual(kills.calls, [], "0.5 秒待つ間に止まったのに、止める指示が送られました（os.killpg か os.kill）")
         wanted = "stop" if other_stop_sent else "duration"
         self.assertEqual((result["capturing"], result["reason"], result["packets"]), (False, wanted, 1))
         state = read_state(folder)
@@ -1917,6 +2091,83 @@ class TakeCaptureTest(CaptureBase):
                 self.assertTrue(still_open, "書く側が、stop が返る前に、パイプを閉じました")
                 # Windows では、記録の結果を返す stop も、残ったプロセスを片づける
                 self.assertFalse(running, "stop が返った後も、dumpcap が動いています")
+
+    def test_wrapper_child_is_stopped(self):
+        """REQ-908、REQ-910：見つけた dumpcap が、dumpcap を子として動かす包みでも、Linux の stop と、失敗した start は、子も止める。
+
+        Linux だけのテストである（設計書の 4.6 の「包みを通して動く dumpcap」、4.7）。Windows では、理由を書いて飛ばす。
+        同じプロセスの中で動かし、list_interfaces を、lo を返すものに、find_dumpcap を、テストが作った包みのシェルスクリプト
+        （名前は dumpcap、1行目は #!/bin/sh。CaptureBase.wrapper_script）の場所を返すものに差し替える。
+        subprocess.Popen は、偽物に置き換えない。覚えるだけの形で、引数の並びの先頭が、その包みの場所のときだけ、本物に渡す
+        （ほかの、キャプチャを取る呼び出しは、断る。設計書の 9.1）。「偽物を見分ける包み」は付けない。
+        capture_is_running も os.killpg も、差し替えない（本物の見分け方と、本物の止め方を確かめる）。
+        包みが動かす子は、取り始めに成功して動き続ける偽の dumpcap（止める指示を、無視しない）で、初めに、自分のプロセスの
+        番号を、テストが決めたファイルに書く。包みは、渡された引数を、そのまま偽物に渡す。本物の dumpcap は、動かさない。
+        """
+        if not IS_LINUX:
+            self.skipTest("Linux のプロセスグループの決まりを確かめるテストなので、Windows では動かさない")
+        start = ("start", "--interface", "lo", "--duration", "30")
+
+        def prepare(name, body):
+            """作業フォルダ、包み、偽物、番号を書くファイルを作る。後片付けで、包みと偽物のプロセスを止める。"""
+            pid_file = os.path.join(self.tmp, name + "-fake.pid")
+            fake = self.fake_dumpcap(keep_running=True, pid_file=pid_file)
+            wrapper = self.wrapper_script(body % {"python": shlex.quote(sys.executable), "fake": shlex.quote(fake)})
+
+            def clean():  # 引数の並びに、包みか偽物の場所があるプロセス（このテストが動かしたもの）だけを止める
+                for pid in processes_with_argument(wrapper, fake):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        REAL_KILL(pid, signal.SIGKILL)
+
+            self.addCleanup(clean)  # stop_processes（覚えた呼び出しの片付け）より、先に動く
+            spy = PopenSpy(self, allow=lambda call: call.args[0] == wrapper)
+            return self.folder(name), wrapper, pid_file, spy
+
+        def fake_pid(pid_file):
+            """偽物が、ファイルに書いた、自分のプロセスの番号を返す。"""
+            self.wait_until(lambda: read_text(pid_file).strip().isdigit(), 5,
+                            "偽の dumpcap が、自分のプロセスの番号を、ファイルに書いていません（包みが、偽物を動かしていません）")
+            return int(read_text(pid_file))
+
+        def wait_ended(pid, what):
+            self.wait_until(lambda: proc_ended(pid), 5,
+                            "5 秒待っても、%s（プロセス %d）が終わりません（包みの子が、取り続けています）" % (what, pid))
+
+        with self.subTest(case="(1) 包みが、偽物を、子として動かして、終わるのを待つ"):
+            # exec は使わない。包みのプロセスの名前は、dumpcap のままである。後ろの exit は、シェルが、最後のコマンドに
+            # 入れ替わる（exec と同じになる）ことがないようにするためである
+            folder, wrapper, pid_file, spy = prepare("wrapped", '%(python)s %(fake)s "$@"\nexit $?\n')
+            with self.seam("list_interfaces", interfaces_returning(LO)), \
+                    self.seam("find_dumpcap", lambda tshark: wrapper), spy:
+                first = success(run_main(*start, cwd=folder))
+                state = read_state(folder)
+                child = fake_pid(pid_file)
+                # 記録の pid は、包みのプロセスの番号で、偽物の番号とは違う
+                self.assertEqual(state["pid"], spy.started().pid)
+                self.assertNotEqual(state["pid"], child)
+                self.assertIs(success(run_main("status", cwd=folder))["capturing"], True)
+                stopped = success(run_main("stop", cwd=folder))
+                self.assertEqual((stopped["capturing"], stopped["reason"]), (False, "stop"))
+                # stop の後、記録の pid のプロセスグループに、Z でないプロセスは、残っていない。偽物も、終わっている
+                self.wait_until(lambda: not group_members(state["pid"]), 5,
+                                lambda: "stop から 5 秒待っても、記録の pid のプロセスグループに、プロセスが残っています：%r"
+                                % [(pid, proc_stat(pid)) for pid in group_members(state["pid"])])
+                wait_ended(child, "stop の後の、偽の dumpcap")
+                # 同じ作業フォルダで、2回目の start が成功する（F24 にならない）。file は、1回目と違う。それも、stop で止める
+                second = success(run_main(*start, cwd=folder))
+                self.assertNotEqual(second["file"], first["file"])
+                success(run_main("stop", cwd=folder))
+        with self.subTest(case="(2) 包みが、exec で、別のシェルに入れ替わる"):
+            # 入れ替わったシェルが、偽物を、子として動かして、待つ。プロセスの名前は sh になるので、6章の見分けに合わない
+            folder, wrapper, pid_file, spy = prepare(
+                "exec-wrapped", "exec /bin/sh -c '\"$@\" & wait' sh %(python)s %(fake)s \"$@\"\n")
+            with self.seam("list_interfaces", interfaces_returning(LO)), \
+                    self.seam("find_dumpcap", lambda tshark: wrapper), spy:
+                got = run_main(*start, cwd=folder)
+            failure("F27-unrecognised", got)  # 終了コード 1 で、message に「見分けられません」がある
+            wait_ended(fake_pid(pid_file), "失敗した start の後の、偽の dumpcap")
+            self.assertFalse(os.path.lexists(state_path(folder)), ".capture.json が残っています")
+            self.assertFalse(os.path.lexists(os.path.join(folder, CAPTURE_FOLDER, LOCK_NAME)), ".capture.lock が残っています")
 
     def test_status_wait_returns_when_stopped(self):
         """REQ-912、REQ-909、REQ-901：status --wait は、止まるまで待って返す。待つのは、最長で WAIT_LIMIT 秒。止めない。"""
@@ -2184,6 +2435,8 @@ class TakeCaptureTest(CaptureBase):
 
         どの場合も、同じプロセスの中で動かし、list_interfaces を、lo を返すものに差し替える。取る dumpcap は、取り始めに
         成功して動き続ける偽物で、「偽物を見分ける包み」を付ける（start_fake。設計書の 9.1）。偽物は、後片付けで止める。
+        (5) では、スクリプトの os.open を包んで、ロックを作る直前に、記録を置く（ロックを取った後の、記録の確かめ。4.6 の 6 の 5）。
+        (6) では、更新時刻が、今より先のロックを置く（古いロックかどうかは、差の大きさで見る。3.10）。
         """
         stale = self.constant("LOCK_STALE_SECONDS")
         start = ("--interface", "lo", "--duration", "30")
@@ -2238,6 +2491,56 @@ class TakeCaptureTest(CaptureBase):
             started = [call for call in spy.calls if call.pid is not None]
             self.assertEqual(len(started), 1, [(call.args, call.pid, call.error) for call in spy.calls])
             self.assertFalse(os.path.lexists(os.path.join(captures, LOCK_NAME)), ".capture.lock が残っています")
+        with self.subTest(case="(5) 初めの確かめの後、ロックを取る前に、記録が現れる"):
+            # スクリプトの os.open を包む。ロック（名前の部分が LOCK_NAME）を作る呼び出しを受けたとき、本物を呼ぶ前に、
+            # 1回だけ、.capture.json に、形の合った記録を書く（設計書の 4.6 の 6 の 5、9.1）
+            folder = self.folder("lock-record-appears")
+            captures = os.path.join(folder, CAPTURE_FOLDER)
+            sleeper = self.sleeper()  # 記録の pid（眠るだけのプロセス。後片付けで、テストが止める）
+            wanted = os.path.join(cwd_of(folder), CAPTURE_FOLDER, OTHER_NAME)
+            record = json.dumps(make_state(wanted, sleeper.pid, identity=1)).encode("ascii")
+            lock_name, written, errors = self.constant("LOCK_NAME"), [], []
+
+            def open_and_plant(path, *rest, **options):
+                try:
+                    is_lock = os.path.basename(os.fsdecode(path)) == lock_name
+                except TypeError:
+                    is_lock = False
+                if is_lock and not written:
+                    written.append(path)
+                    try:
+                        write_file(captures, STATE_NAME, record)
+                    except OSError as error:  # start を乱さないように、覚えておいて、後で見る
+                        errors.append(error)
+                return REAL_OPEN(path, *rest, **options)
+
+            def running(state):  # 渡された記録の pid が、眠るだけのプロセスの番号なら True
+                return isinstance(state, dict) and state.get("pid") == sleeper.pid
+
+            got, spy = self.start_fake(self.fake_dumpcap(keep_running=True), *start, cwd=folder,
+                                       extra=[self.seam("capture_is_running", running),
+                                              self.os_seam("open", open_and_plant)])
+            self.assertEqual(errors, [], "テストが、記録を書けませんでした")
+            self.assertEqual(len(written), 1, "ロックを作る os.open が、呼ばれていません（スクリプトの os の open で作る。設計書の 9.1）")
+            # F24（終了コード 2）で、tshark はなく、file がある。file は、この作業フォルダの wireshark-captures/ と、
+            # 記録の file の名前の部分をつないだ場所。message に stop がある（failure が見る）
+            result = failure("F24", got)
+            self.assertEqual(result["file"], wanted)
+            self.assertEqual(spy.calls, [], "subprocess.Popen で、dumpcap を動かそうとしました")
+            self.assertFalse(os.path.lexists(os.path.join(captures, LOCK_NAME)), "自分で取った .capture.lock が残っています")
+            self.assertEqual(read_bytes(state_path(folder)), record, "包みが書いた記録が、書き換わりました")
+            self.assertEqual(captures_in(captures), [])  # キャプチャのファイルは、できていない
+            self.assert_left_running(sleeper, "眠るだけのプロセスが、止められました")
+        with self.subTest(case="(6) 更新時刻が、今より 1 時間先のロック"):
+            # 古いロックかどうかは、更新時刻と今の時刻の、差の大きさで見る（設計書の 3.10）。先の時刻のロックも、古いロックとして、
+            # 1回だけ消して取り直す（符号の付いた差で比べる実装では、F24 になる）
+            folder = self.folder("lock-future")
+            lock = self.plant_lock(folder, -3600)
+            self.assertGreater(os.stat(lock).st_mtime, time.time() + 3000)
+            got, spy = self.start_fake(self.fake_dumpcap(keep_running=True), *start, cwd=folder)
+            success(got)
+            self.assertTrue(child_running(spy.started()), "偽の dumpcap が、動いていません")
+            self.assertFalse(os.path.lexists(lock), "start が返った後も、.capture.lock が残っています")
 
     def test_interrupted_start_leaves_no_untracked_capture(self):
         """REQ-908、REQ-910：start は、記録を、取り始めるのを待つ前に書き、失敗したら、前に戻す（設計書の 3.10、4.6）。
@@ -2604,7 +2907,11 @@ class TakeCaptureTest(CaptureBase):
         self.assertIsInstance(read_state(folder)["result"], dict, "結果が、記録に入っていません")
 
     def test_capture_is_running_checks_identity(self):
-        """REQ-910、REQ-911：capture_is_running は、記録の dumpcap が動いていて、同じプロセスであるときだけ True を返す。"""
+        """REQ-910、REQ-911：capture_is_running は、記録の dumpcap が動いていて、同じプロセスであるときだけ True を返す。
+
+        Linux では、プロセスグループの確かめ（設計書の 6章）も見る。記録の dumpcap が、自分のセッションと、自分のプロセス
+        グループの先頭でなければ、ほかが、どれも合っていても False である。
+        """
         writer = self.pipe()
         success(self.start_pipe(writer, "--duration", "30")[0])
         state = read_state(self.work)
@@ -2636,6 +2943,24 @@ class TakeCaptureTest(CaptureBase):
         with open("/proc/%d/stat" % state["pid"], encoding="ascii", errors="replace") as f:
             self.assertEqual(f.read().rsplit(")", 1)[1].split()[0], "Z")  # 確かに Z の状態である
         self.assertFalse(running(state))  # 片付けは、後片付け（os.waitpid）で行う
+        # プロセスグループの確かめ（設計書の 6章）。テストが作った、dumpcap という名前のシェルスクリプト（眠り続けるだけのもの。
+        # exec は使わない。設計書の 9.1）を、引数に -w と、記録の file にする場所を付けて、2とおりに動かす。
+        # start_new_session=True を付けて動かしたものは、pid、identity、file を合わせた記録で True。付けずに動かしたもの
+        # （テストのプロセスグループの中にいて、自分のグループの先頭でない）は、ほかを、どれも合わせた記録でも False
+        identity = self.original("process_identity")
+        file = os.path.join(self.work, CAPTURE_FOLDER, OTHER_NAME)
+        for session in (True, False):
+            with self.subTest(start_new_session=session):
+                process = self.sleeping_script(file, session)  # 後片付けで、テストが止める
+                name, status, parent, group, sid = proc_stat(process.pid)
+                # テストの作った形を確かめる：名前は dumpcap。グループとセッションの先頭かどうかだけが、2つで違う
+                self.assertEqual((name, parent), ("dumpcap", os.getpid()))
+                self.assertEqual((group == process.pid, sid == process.pid), (session, session))
+                record = make_state(file, process.pid, identity=identity(process.pid))
+                self.assertIsInstance(record["identity"], int)
+                self.assertNotEqual(record["identity"], 0)
+                (self.assertTrue if session else self.assertFalse)(running(record), record)
+                self.assertIsNone(process.poll(), "眠り続けるスクリプトが、終わっています")
 
     def test_capture_results_are_one_line_json(self):
         """REQ-015、REQ-605：キャプチャを取る4つの操作の結果も、ASCII だけの1行の JSON で、8,000 文字以内。"""
@@ -2737,7 +3062,11 @@ class CaptureFailureTest(CaptureBase):
         self.assertIsNone(find(tshark))
 
     def test_npcap_missing(self):
-        """REQ-917：Npcap がないときは、取り始めずに F20 を返す。"""
+        """REQ-917：Npcap がないときは、取り始めずに F20 を返す。
+
+        失敗を見分ける順（設計書の 4.6 の表）も確かめる。取る条件の誤りの文（Invalid capture filter）は、取る条件に npcap.com や
+        wpcap.dll があっても、F23 である（F20 ではない）。
+        """
         popen = self.no_capture()
         with RunSpy(listing="", returncode=2, stderr=NPCAP_TEXT), popen:
             failure("F20", run_main("interfaces", cwd=self.work))  # dumpcap_message がある（failure が見る）
@@ -2770,6 +3099,19 @@ class CaptureFailureTest(CaptureBase):
                 with RunSpy(listing=LO_LIST), popen:
                     result = failure(number, run_main("start", "--interface", "lo", "--duration", "30", cwd=folder))
                 self.assertIn("dumpcap_message", result)
+                self.assertTrue(popen.calls)
+        # 失敗を見分ける順（設計書の 4.6 の表）。dumpcap は、取る条件の誤りの文に、利用者が書いた取る条件を、そのまま書く。
+        # だから、Invalid capture filter を、wpcap.dll と npcap.com より先に見る。取る条件に、その言葉があっても、F23 である
+        # （F20 ではない。message に --capture-filter があり、Npcap はない）
+        for condition in ("port npcap.com", "host wpcap.dll"):
+            with self.subTest(number="F23", condition=condition):
+                text = FILTER_TEXT.replace("udp prt 53", condition)
+                self.assertIn("dumpcap: Invalid capture filter \"%s\" for interface 'lo'." % condition, text)
+                folder = self.folder("filter-words-%d" % len(self.folders))
+                popen = PopenSpy(self, fake=self.fake_dumpcap(message=text, code=1, starts=False))
+                with RunSpy(listing=LO_LIST), popen:
+                    result = failure("F23", run_main("start", "--interface", "lo", "--duration", "30", cwd=folder))
+                self.assertNotIn("Npcap", result["message"])
                 self.assertTrue(popen.calls)
 
     def test_no_permission(self):
@@ -2867,8 +3209,9 @@ class CaptureFailureTest(CaptureBase):
 
         読めない記録は、{ とだけ書いたもの、項目が欠けたもの、JSON の配列、STATE_BYTES より大きいもの（設計書の 3.8、3.10）と、
         項目はそろっているが、値が、3.10 の表の「読むときに確かめること」に合わないものである。
+        started_at に stop_after_seconds 秒を足した時刻を作れない記録も、読めない記録である。
         ちょうど STATE_BYTES バイトの記録は、読める記録である（STATE_BYTES バイトより長いときだけ、読めない）。
-        表にない項目を足した記録と、capture_filter と duration が null の記録も、読める記録である。
+        表にない項目を足した記録と、capture_filter と duration が null の記録と、時差に秒のある時刻の記録も、読める記録である。
         """
         folder = os.path.join(self.work, CAPTURE_FOLDER)
         os.makedirs(folder)
@@ -2925,9 +3268,14 @@ class CaptureFailureTest(CaptureBase):
             ("result", dict(stopped, reason="other", dumpcap_message="m" * 3038)),
             ("result", dict(stopped, reason="other")),
         ]
-        for name, value in changes:
-            with self.subTest(changed=name, value=repr(value)[:80]):
-                write_state(self.work, dict(base, **{name: value}), log="")
+        records = [(name, {name: value}) for name, value in changes]
+        # 値を、3つ変えた記録。どの値も、形は合い、started_at は、日時として読めるが、600 秒を足した時刻（stop_at）を作れない
+        records.append(("started_at、duration、stop_after_seconds",
+                        {"started_at": "9999-12-31T23:59:59+00:00", "duration": 600, "stop_after_seconds": 600}))
+        for name, changed in records:
+            value = changed.get(name)
+            with self.subTest(changed=name, value=repr(changed)[:120]):
+                write_state(self.work, dict(base, **changed), log="")
                 path = state_path(self.work)
                 before = read_bytes(path)
                 # status と stop は、別のプロセスで動かす（時間の上限がある。スクリプトの標準出力が閉じても、分かる）
@@ -2961,6 +3309,19 @@ class CaptureFailureTest(CaptureBase):
                 result = success(run("status", cwd=self.work))
                 self.assertNotIn("note", result)
                 self.assertEqual(list(result), stop_keys(result))
+        # 時差に秒のある時刻の記録も、読める記録である（設計書の 3.10）。status と stop は成功し、結果の started_at、stop_at、
+        # stopped_at は、どれも +05:30:15 で終わる。stop_at は、記録にはなく、started_at から作る
+        with_seconds = dict(base, started_at="2026-12-13T15:30:00+05:30:15",
+                            result=dict(stopped, stopped_at="2026-12-13T15:30:12+05:30:15"))
+        self.assertEqual((with_seconds["stop_after_seconds"], with_seconds["result"]["reason"]), (30, "stop"))
+        for operation in ("status", "stop"):
+            with self.subTest(readable="時差に秒のある時刻の記録", operation=operation):
+                write_state(self.work, with_seconds, log="")
+                result = success(run(operation, cwd=self.work))
+                for name in ("started_at", "stop_at", "stopped_at"):
+                    self.assertIsInstance(result[name], str, name)
+                    self.assertTrue(result[name].endswith("+05:30:15"), (name, result[name]))
+                self.assertEqual(result["stop_at"], "2026-12-13T15:30:30+05:30:15")
         # ちょうど STATE_BYTES バイトの記録（項目のそろった、止まった記録の後ろに、空白を足したもの）は、読める記録である。
         # STATE_BYTES バイトより長いときだけ、読めない（設計書の 3.10）。status と stop は、F28 でなく、成功する。
         # status は結果を記録に入れるので、動かすたびに、記録を置き直す
@@ -3225,6 +3586,7 @@ class CaptureFailureTest(CaptureBase):
                         self.assertFalse(result["message"].startswith(ALREADY), result["message"])
                     self.assertEqual(err, "")  # F16 にならず、何も書かない
                 elif case.startswith("(3)"):
+                    # os.killpg と os.kill を、覚えて、ログに最後の数の行を書き、本物を呼ばない包みに差し替える（設計書の 9.1）
                     def closed():  # 止める指示が届いて、dumpcap が止まったことにする
                         write_file(captures, LOG_NAME, closed_log(capture, 2).encode("utf-8"))
 
@@ -3234,7 +3596,8 @@ class CaptureFailureTest(CaptureBase):
                         result = success(run_main("stop", cwd=folder))
                     # 記録に書けなくても、この stop が送ったので、理由は stop
                     self.assertEqual((result["capturing"], result["reason"]), (False, "stop"))
-                    self.assertEqual(kills.calls, [(sleeper.pid, signal.SIGINT)])
+                    # os.killpg は1回だけ、(記録の pid, SIGINT) で呼ばれた。os.kill は、呼ばれない
+                    self.assertEqual(kills.calls, [("killpg", sleeper.pid, signal.SIGINT)])
                 else:
                     # 偽物は、初めに 1 秒待ってから、File: の行を書く（記録を書けないと分かる前に、偽物が、
                     # キャプチャのファイルを書かないようにする）
@@ -3258,7 +3621,9 @@ class CaptureFailureTest(CaptureBase):
         リンクは、設計書の 9.1 のとおりに作る（Linux はシンボリックリンク、Windows はジャンクション。作れなければ、失敗にする）。
         リンクの先は、作業フォルダの外のフォルダで、中に、止まったキャプチャの記録（result は null。3.10 の形に合うもの）と、
         空のログと、記録の名前のキャプチャのファイルを置く。同じプロセスの中で、list_interfaces を、lo を返すものに差し替え、
-        取る subprocess.Popen は、どの呼び出しも断る形にする。
+        取る subprocess.Popen は、どの呼び出しも断る形にする。stop では、止める指示を送らない（Linux では、os.killpg も os.kill も
+        呼ばれない）。最後に、どの OS でも、start がフォルダを作る瞬間に、リンクに置き換えられた形を確かめる
+        （folder_replaced_by_a_link_while_starting。スクリプトの os.makedirs を差し替える。設計書の 9.1）。
         """
         sleeper = self.sleeper()  # 記録の pid（dumpcap でないプロセス）
         target = os.path.join(self.tmp, "link-target")  # リンクの先（作業フォルダの外）
@@ -3293,7 +3658,7 @@ class CaptureFailureTest(CaptureBase):
                     self.assertEqual((popen.calls, popen.passed), ([], []), "subprocess.Popen が、呼ばれました")
                 if args[0] == "stop":  # 止める指示を、送らない
                     if IS_LINUX:
-                        self.assertEqual(kills.calls, [], "os.kill が呼ばれました")
+                        self.assertEqual(kills.calls, [], "os.killpg か os.kill が呼ばれました")
                     self.assertEqual([cmd for cmd, options in runs.calls if isinstance(cmd, list) and "-c" in cmd], [],
                                      "止める指示を送る小さな Python が、動かされました")
                 # リンクの先のフォルダの中身は、名前もバイトも同じ（記録に、結果を入れない。ロックも、新しいファイルも、できない）
@@ -3303,8 +3668,14 @@ class CaptureFailureTest(CaptureBase):
         # 調べる操作は、リンクを確かめない。リンクを通した場所のキャプチャの overview は、F29 にならない（設計書の 3.10）
         success(run_main("overview", os.path.join(CAPTURE_FOLDER, FIXED_NAME), cwd=self.work))
         self.assertEqual(snapshot(target), before)
-        if not IS_LINUX:
-            return
+        if IS_LINUX:
+            self.links_checked_only_on_linux()
+        # 最後に、どの OS でも、start がフォルダを作る瞬間に、リンクに置き換えられた形（設計書の 4.6 の 6 の 2）
+        with self.subTest(case="start がフォルダを作る瞬間に、リンクに置き換えられる"):
+            self.folder_replaced_by_a_link_while_starting()
+
+    def links_checked_only_on_linux(self):
+        """test_linked_capture_folder_is_refused の、Linux だけで確かめる2つ（リンクの先がないリンクと、作業フォルダへのリンク）。"""
         with self.subTest(case="リンクの先がないリンク"):
             folder = self.folder("dangling")
             gone = os.path.join(self.tmp, "gone-target")
@@ -3327,6 +3698,59 @@ class CaptureFailureTest(CaptureBase):
                 result = success(run_main("status", cwd=entrance))
                 self.assertIs(result["capturing"], False)
                 self.assertIn("まだ", result["message"])
+
+    def folder_replaced_by_a_link_while_starting(self):
+        """start がフォルダを作る瞬間に、wireshark-captures が、リンクに置き換えられた形（設計書の 4.6 の 6 の 2）。どの OS でも確かめる。
+
+        wireshark-captures のない作業フォルダで、スクリプトの os.makedirs を、作業フォルダの wireshark-captures を作る呼び出しを
+        受けたときに、本物を呼ぶ代わりに、その場所に、リンクを作るものに差し替える（設計書の 9.1）。ほかの場所の呼び出しは、
+        本物に渡す。リンクの先は、作業フォルダの外の、空のフォルダである。リンクの作り方は、ほかの場合と同じ（link_folder。
+        Linux はシンボリックリンク、Windows はジャンクション。ジャンクションを作る cmd は、本物の subprocess.run で動かす）。
+        """
+        folder = self.folder("replaced-while-starting")
+        outside = os.path.join(self.tmp, "replaced-link-target")  # リンクの先（作業フォルダの外の、空のフォルダ）
+        os.makedirs(outside)
+        link = os.path.join(folder, CAPTURE_FOLDER)
+        asked, errors = [], []
+
+        def is_capture_folder(path):
+            try:
+                path = os.path.abspath(os.fsdecode(path))
+                return (os.path.normcase(os.path.basename(path)) == os.path.normcase(CAPTURE_FOLDER)
+                        and os.path.samefile(os.path.dirname(path), folder))
+            except (TypeError, OSError):
+                return False
+
+        def make_a_link_instead(path, *rest, **options):
+            if not is_capture_folder(path):
+                return REAL_MAKEDIRS(path, *rest, **options)
+            asked.append(path)
+            if not os.path.lexists(link):
+                try:
+                    self.link_folder(outside, link)
+                except Exception as error:  # start を乱さないように、覚えておいて、後で見る（AssertionError も）
+                    errors.append(error)
+            return None
+
+        events = []
+        runs, popen = RunSpy(), self.no_capture()
+        with self.seam("list_interfaces", interfaces_returning(LO, events=events)), runs, popen, \
+                self.os_seam("makedirs", make_a_link_instead):
+            got = run_main("start", "--interface", "lo", "--duration", "30", cwd=folder)
+        self.assertEqual(errors, [], "テストが、リンクを作れませんでした")
+        self.assertTrue(asked, "wireshark-captures を作る os.makedirs が、呼ばれていません（スクリプトの os の makedirs で作る。"
+                               "設計書の 9.1）")
+        # リンクの形の F29（終了コード 2）で、tshark も file もなく、message に「リンク」と「作業フォルダ」がある
+        failure("F29-link", got)
+        # 初めのリンクの確かめ（4.6 の 2）は通るので、tshark が探され、list_interfaces も呼ばれる
+        self.assertTrue([cmd for cmd, options in runs.calls if isinstance(cmd, list) and cmd
+                         and os.path.splitext(os.path.basename(str(cmd[0])))[0].lower() == "tshark"],
+                        "tshark が、探されていません：%r" % [cmd for cmd, options in runs.calls])
+        self.assertIn("list_interfaces", events, "list_interfaces が、呼ばれていません")
+        self.assertEqual(popen.calls, [], "subprocess.Popen で、dumpcap を動かそうとしました")
+        # リンクの先のフォルダは、空のまま（ロックも、キャプチャのファイルも、記録も、ログも、できない）。リンクは、リンクのまま
+        self.assertEqual(os.listdir(outside), [])
+        self.assertTrue(is_link(link), "wireshark-captures が、リンクでなくなりました")
 
     def test_unrecognised_dumpcap_is_stopped(self):
         """REQ-908、REQ-916、REQ-017：取り始めた dumpcap を、記録から見分けられないときは、止めて F27。残ったファイルは、消さずに伝える。
