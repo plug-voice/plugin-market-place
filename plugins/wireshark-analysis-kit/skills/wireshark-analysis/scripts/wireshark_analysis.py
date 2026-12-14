@@ -76,6 +76,7 @@ PAIRS_MAX = 10         # 概観で返す、通信相手の組の数（REQ-201）
 CAPTURE_FOLDER = "wireshark-captures"  # 作業フォルダの中の、キャプチャと記録とログを置くフォルダ（REQ-915）
 STATE_NAME = ".capture.json"           # いちばん新しいキャプチャの記録（dumpcap のプロセスの番号など）
 LOG_NAME = ".capture.log"              # いちばん新しいキャプチャの、dumpcap の標準エラー出力
+LOCK_NAME = ".capture.lock"            # start のロック。空のファイルで、start が取り始めている間だけある
 STATE_BYTES = 1000000        # 記録を読む大きさの上限（バイト）。スクリプトが書く記録は、この 100 分の 1 にも届かない
 LOG_BYTES = 1000000          # ログを読む大きさの上限（バイト）。超えたら、最後の分だけを読む（最後の数の行は、終わりにある）
 CAPTURE_TIME_LIMIT = 600     # 取る時間の上限の秒数。--duration の上限でもある（REQ-907）
@@ -84,10 +85,20 @@ READY_TIME_LIMIT = 10        # dumpcap が取り始めるのを待つ秒数
 STOP_WAIT = 5                # 止める指示を送った後に、止まるのを待つ秒数。強制的に止めた後も、同じだけ待つ
 STOP_GRACE = 0.5             # 止める指示を送る前に待つ秒数。直前に届いたパケットを、失わないためである
 WAIT_LIMIT = 60              # status --wait が、止まるのを待つ秒数（REQ-912）
+LOCK_STALE_SECONDS = 60      # start のロックを、古いとみなすまでの秒数。古いロックは、1回だけ、消して取り直す
+REASON_MARGIN = 0.5          # 止まった理由（長さ、上限の時間）を決めるときの、時刻の余裕の秒数
+COARSE_TIME_STEP = 2         # ログの更新時刻に、秒より細かい部分がないときに、余裕に足す秒数（FAT32 は 2 秒きざみ）
 
 # 記録（.capture.json）に、そろっていなければならない項目（設計書の 3.10）
 STATE_KEYS = ("pid", "identity", "file", "interface", "capture_filter", "started_at", "started", "duration",
               "stop_after_seconds", "size_limit_kb", "dumpcap", "args", "stop_sent", "result")
+# キャプチャのファイルの名前の形（capture-YYYYMMDD-HHMMSS.pcapng。同じ名前があるときは、-2、-3、… が付く）。
+# 記録の file の名前の部分を、re.fullmatch で、この形と比べる
+CAPTURE_FILE_PATTERN = r"capture-[0-9]{8}-[0-9]{6}(-[0-9]+)?\.pcapng"
+# 記録の時刻（started_at と、結果の stopped_at）の形。PC の時間帯の ISO 8601 で、秒まで、時差を付ける
+TIME_PATTERN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}"
+# 止まった理由（記録の結果の reason）は、この5つのどれかである
+REASONS = ("stop", "duration", "time_limit", "size_limit", "other")
 
 # Windows の、プロセスを開くときの権限と、待つ関数の答え（ctypes で呼ぶ。Windows でだけ使う）
 PROCESS_TERMINATE = 0x0001
@@ -137,6 +148,13 @@ PICK_FROM_LIST = "interfaces で取る口の一覧を見て、その name を、
 BAD_CAPTURE_FILTER = ("dumpcap が、取る条件（キャプチャフィルタ）を受け付けませんでした。"
                       "取る条件は、表示フィルタとは書き方が違います（例：host 10.0.0.1 and port 80）。"
                       "dumpcap のメッセージを見て、--capture-filter を直してください。")
+# ほかの start のロックがあるときの文（F24）。stop は勧めない。ほかの start が、まだ記録を書き終えていないことがある
+START_IN_PROGRESS = ("この作業フォルダでは、ほかの start が、いま、キャプチャを取り始めているところです。"
+                     "一度に取れるのは、1つだけです。少し待ってから、status で確かめてください。")
+# 取り始めに失敗した start の message の中の文。0 バイトでないファイルが残ったときは、残ったファイルの文に置き換える
+NOT_CAPTURED = "キャプチャは取っていません。"
+# stop が、記録に入っていた結果を返すときに、message の初めに付ける文
+ALREADY_STOPPED = "キャプチャは、もう止まっています。"
 
 # Windows の kernel32 を、使う関数の型を決めてから覚えておく（windows_kernel）
 _kernel32 = None
@@ -149,7 +167,9 @@ class Stop(Exception):
     tshark_message は、tshark が失敗したときだけ渡す。tshark が標準エラー出力に書いたものである。
     dumpcap_message は、dumpcap が失敗したときだけ渡す。dumpcap が標準エラー出力（ログ）に書いたものである。
     file は、もう取っているときだけ渡す。いま取っているキャプチャの場所である。
-    bare は、tshark を見つけた後でも、結果に tshark を入れないときに真にする（取り始める前の、長さの確かめ）。
+    bare は、tshark を見つけた後でも、結果に tshark を入れないときに真にする（取り始める前の、長さの確かめ。
+    start が、tshark を見つけた後に確かめ直して出す F24、F28、リンクの F29 と、ロックで断った F24）。
+    message は、start の片づけが、残ったファイルの文に書き換えることがある（設計書の 4.6 の「取りかけのファイル」）。
     """
 
     def __init__(self, code, message, tshark_message=None, dumpcap_message=None, file=None, bare=False):
@@ -570,7 +590,8 @@ def do_detail(tshark, options):
 def refuse_capture_in_progress(capture):
     """調べる操作に渡されたキャプチャが、取っている途中のものなら、失敗（F25）にする。tshark を探す前に呼ぶ。
 
-    記録は、キャプチャと同じフォルダだけで探す。記録が読めないときは、確かめずに先へ進む（0.2.0 と同じ動きになる）。
+    記録は、キャプチャと同じフォルダだけで探す。記録が読めないとき（値の形が合わないときも）は、確かめずに先へ進む
+    （0.2.0 と同じ動きになる）。
     記録の file と、渡されたキャプチャは、名前の部分（os.path.basename）だけで比べる。Windows では、大文字と小文字を
     区別しない（normcase）。記録は、渡されたキャプチャのフォルダで見つけたものなので、名前の部分が同じなら、同じファイルである。
     記録の file の場所そのものは、たどらず、開かない。file は、だれでも書き換えられる値である。Windows の realpath は、
@@ -581,7 +602,7 @@ def refuse_capture_in_progress(capture):
         real = os.path.realpath(capture)
         folder = os.path.dirname(real)
         state = read_state(folder, strict=False)
-        same = (state is not None and isinstance(state["file"], str)
+        same = (state is not None
                 and os.path.normcase(os.path.basename(state["file"])) == os.path.normcase(os.path.basename(real)))
     except (OSError, ValueError):
         return
@@ -600,6 +621,54 @@ def now():
 def capture_folder():
     """作業フォルダ（スクリプトの今いるフォルダ）の中の、キャプチャのフォルダの場所。シンボリックリンクは、たどらない。"""
     return os.path.join(os.getcwd(), CAPTURE_FOLDER)
+
+
+def capture_place(folder, file):
+    """記録の file が指すキャプチャの場所。記録のフォルダと、file の名前の部分をつないだ場所である（設計書の 3.10）。
+
+    記録の file の場所そのものは、たどらず、開かず、結果にも返さない。file は、だれでも書き換えられる値である。
+    記録とキャプチャは、いつも同じフォルダに作るので、名前の部分で足りる。キャプチャを数えるときも、
+    stop と status と F24 が file を返すときも、この場所を使う。ふつうの記録では、記録の file と、同じ文字になる。
+    file は、記録を読むときに、文字列で、名前の部分がキャプチャの名前の形であることを、確かめてある（valid_state）。
+    """
+    return os.path.join(folder, os.path.basename(file))
+
+
+def capture_folder_is_linked(folder):
+    """キャプチャのフォルダが、ほかの場所を指すリンクなら True を返す（設計書の 3.10 の「リンクの確かめ」）。
+
+    リンクとするのは、次のどれかである。シンボリックリンク（先がないときも）。Windows のジャンクション
+    （os.path.isjunction は、Python 3.12 からある）。フォルダの場所に何かがあって、たどった後の場所が、
+    作業フォルダをたどった場所の下の CAPTURE_FOLDER と違う（古い Python でのジャンクションなど）。
+    確かめの途中で OSError か ValueError が起きたときも、リンクとする。
+    ないとき、ふつうのフォルダのとき、ふつうのファイルのときは、リンクではない。作業フォルダそのものが、
+    リンクを通った場所でも、かまわない（比べる両方を、os.path.realpath でたどる）。
+    """
+    try:
+        if os.path.islink(folder):
+            return True
+        if hasattr(os.path, "isjunction") and os.path.isjunction(folder):
+            return True
+        if not os.path.lexists(folder):
+            return False
+        expected = os.path.join(os.path.realpath(os.getcwd()), CAPTURE_FOLDER)
+        return os.path.normcase(os.path.realpath(folder)) != os.path.normcase(expected)
+    except (OSError, ValueError):
+        return True
+
+
+def refuse_linked_folder(folder):
+    """キャプチャのフォルダがリンクなら、何も読まず、何も作らず、何も変えずに、失敗（F29）にする。
+
+    start、stop、status が、初めに呼ぶ。start は、フォルダを作った後にも、もう一度呼ぶ。
+    リンクの先（作業フォルダの外）には、キャプチャも記録もログも書かない（REQ-915）。結果に tshark は入れない。
+    """
+    if capture_folder_is_linked(folder):  # F29
+        raise Stop(2, f"作業フォルダの {CAPTURE_FOLDER} が、ほかの場所を指すリンク（シンボリックリンクやジャンクション）です。"
+                      "リンクの先には、キャプチャも記録も書かないので、何もしませんでした。"
+                      "リンクをやめて、ふつうのフォルダにしてから、もう一度試してください。"
+                      f"リンクの先で取っていたキャプチャがあれば、上限の時間（{CAPTURE_TIME_LIMIT // 60} 分）で止まります。",
+                   bare=True)
 
 
 def open_regular(path):
@@ -645,37 +714,144 @@ def final_lines(log):
     return [line for line in found if line]
 
 
-def read_state(folder, strict=True):
-    """folder の記録を読んで返す。記録がないときは None を返す。
+def whole_number(value):
+    """value が、整数（bool でない int）かを返す。JSON の true と false は、整数としない。"""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def valid_time(value):
+    """value が、記録の時刻の形（2026-12-13T15:30:00+09:00）の文字列で、日時として読めるかを返す。"""
+    if not isinstance(value, str) or not re.fullmatch(TIME_PATTERN, value):
+        return False
+    try:
+        datetime.datetime.fromisoformat(value)
+    except ValueError:  # 形は合うが、日時として読めない（13 月、99 時、など）
+        return False
+    return True
+
+
+def valid_result(result):
+    """記録の result（止まった後の結果）の形が合っているかを返す（設計書の 3.10 の表）。
+
+    null か、stopped_at、reason、packets、dropped、cut のそろったオブジェクトである。reason が other のときは、
+    dumpcap_message も要る。スクリプトが書くのは、MESSAGE_CHARS 文字で切ったもので、切った印を足しても、
+    MESSAGE_CHARS + 30 文字より短い。reason が other でないときの dumpcap_message と、ほかの項目は、見ない（返さない）。
+    """
+    if result is None:
+        return True
+    if not isinstance(result, dict) or not all(key in result for key in ("stopped_at", "reason", "packets", "dropped",
+                                                                         "cut")):
+        return False
+    reason, packets, dropped = result["reason"], result["packets"], result["dropped"]
+    if not (result["stopped_at"] is None or valid_time(result["stopped_at"])):
+        return False
+    if not isinstance(reason, str) or reason not in REASONS:
+        return False
+    if not (whole_number(packets) and packets >= 0):
+        return False
+    if not (dropped is None or (whole_number(dropped) and dropped >= 0)):
+        return False
+    if not isinstance(result["cut"], bool):
+        return False
+    if reason == "other":
+        message = result.get("dumpcap_message")
+        return isinstance(message, str) and len(message) <= MESSAGE_CHARS + 30
+    return True
+
+
+def valid_state(state):
+    """記録が、JSON のオブジェクトで、項目がそろっていて、どの値も形が合っているかを返す（設計書の 3.10 の表）。
+
+    read_state が、JSON として読んだ後に呼ぶ。合わない値が1つでもあれば、読めない記録である。
+    記録は、作業フォルダの中のファイルで、だれでも書き換えられる。ここで確かめるので、記録を使う所（場所をつなぐ、
+    プロセスを調べる、時刻を足す、結果を返す）には、形の合った値だけが届く。STATE_KEYS のほかの項目は、見ない。
+    file は、名前の部分が、キャプチャの名前の形であることだけを見る。フォルダの部分は、場所としては使わず、
+    結果にも返さないので、確かめない。どんな値でも、例外を外に出さない（F16 にしない）。
+    """
+    if not isinstance(state, dict) or not all(key in state for key in STATE_KEYS):
+        return False
+    identity, file, started = state["identity"], state["file"], state["started"]
+    seconds, size_limit = state["stop_after_seconds"], state["size_limit_kb"]
+    if not valid_pid(state["pid"]):
+        return False
+    if not (whole_number(identity) and 0 <= identity < 2 ** 64):
+        return False
+    if not isinstance(file, str) or not re.fullmatch(CAPTURE_FILE_PATTERN, os.path.basename(file)):
+        return False
+    if not isinstance(state["interface"], str) or not isinstance(state["dumpcap"], str):
+        return False
+    if not (state["capture_filter"] is None or isinstance(state["capture_filter"], str)):
+        return False
+    # JSON の NaN と Infinity は、この比べ方で外れる
+    if not (isinstance(started, (int, float)) and not isinstance(started, bool) and 0 <= started < 2 ** 40):
+        return False
+    if not (whole_number(seconds) and seconds >= 1) or not (whole_number(size_limit) and size_limit >= 1):
+        return False
+    if not (state["duration"] is None or (whole_number(state["duration"]) and state["duration"] == seconds)):
+        return False
+    if not valid_time(state["started_at"]):
+        return False
+    try:
+        stop_time(state["started_at"], seconds)  # 自動で止まる時刻（stop_at）を、作れること
+    except (ValueError, OverflowError):
+        return False
+    if not isinstance(state["args"], list) or not all(isinstance(word, str) for word in state["args"]):
+        return False
+    return isinstance(state["stop_sent"], bool) and valid_result(state["result"])
+
+
+def unreadable_state():
+    """記録を読めないときの失敗（F28）。スクリプトは、記録を消さない。消すのは、利用者だけである。結果に tshark は入れない。"""
+    return Stop(2, f"キャプチャの記録（{CAPTURE_FOLDER}/{STATE_NAME}）を読めません。"
+                   f"キャプチャを取っていたなら、上限の時間（{CAPTURE_TIME_LIMIT // 60} 分）で止まります。"
+                   "止まってから、このファイルを消して、もう一度試してください。キャプチャのファイルは、消さなくてかまいません。",
+                bare=True)
+
+
+def read_state_bytes(folder):
+    """folder の記録のファイルの中身を、バイトのまま返す。記録がないときは None を返す。
 
     記録が「ない」のは、os.path.exists が偽のときだけである。キャプチャのフォルダがない、ふつうのファイルである、も入る。
-    あるのに読めない、JSON でない、JSON のオブジェクトでない、項目が欠けているときは、strict なら失敗（F28）にする。
-    ふつうのファイルでないもの（フォルダ、名前付きパイプ、装置）と、STATE_BYTES より大きいものも、読めないものとする。
-    strict でなければ（調べる操作が確かめるときと、書く直前に読み直すとき）、None を返す。
+    ふつうのファイルでないもの（フォルダ、名前付きパイプ、装置）と、STATE_BYTES より大きいものは、読めないものとして、
+    OSError を起こす。開けないときも、OSError である。
     """
     path = os.path.join(folder, STATE_NAME)
     if not os.path.exists(path):
         return None
+    file = open_regular(path)
+    if file is None:
+        raise OSError(f"{CAPTURE_FOLDER}/{STATE_NAME} is not a regular file")
+    with file:
+        data = file.read(STATE_BYTES + 1) or b""  # 入れ替えられた名前付きパイプでは、None が返ることがある
+    if len(data) > STATE_BYTES:
+        raise OSError(f"{CAPTURE_FOLDER}/{STATE_NAME} is larger than {STATE_BYTES} bytes")
+    return data
+
+
+def read_state(folder, strict=True):
+    """folder の記録を読んで返す。記録がないときは None を返す。
+
+    あるのに読めない、UTF-8 でない、JSON でない、JSON のオブジェクトでない、項目が欠けている、値の形が1つでも
+    合わない（valid_state）ときは、「読めない記録」である。strict なら失敗（F28）にする。
+    strict でなければ（調べる操作が確かめるときと、書く直前に読み直すとき）、None を返す。
+    だから、返した記録の値は、どれも、設計書の 3.10 の表の形に合っている。
+    """
     try:
-        file = open_regular(path)
-        if file is not None:
-            with file:
-                data = file.read(STATE_BYTES + 1) or b""  # 入れ替えられた名前付きパイプでは、None が返ることがある
-            if len(data) <= STATE_BYTES:
-                state = json.loads(data.decode("utf-8"))
-                if isinstance(state, dict) and all(key in state for key in STATE_KEYS):
-                    return state
+        data = read_state_bytes(folder)
+        if data is None:
+            return None
+        state = json.loads(data.decode("utf-8"))
+        if valid_state(state):
+            return state
     except (OSError, ValueError, RecursionError):
         pass
-    if strict:  # F28。スクリプトは、記録を消さない。消すのは、利用者だけである
-        raise Stop(2, f"キャプチャの記録（{CAPTURE_FOLDER}/{STATE_NAME}）を読めません。"
-                      f"キャプチャを取っていたなら、上限の時間（{CAPTURE_TIME_LIMIT // 60} 分）で止まります。"
-                      "止まってから、このファイルを消して、もう一度試してください。キャプチャのファイルは、消さなくてかまいません。")
+    if strict:  # F28
+        raise unreadable_state()
     return None
 
 
-def write_state(folder, state):
-    """記録を書く。一時のファイルに書いてから置き換えるので、書いている途中で止まっても、壊れた記録が残らない。
+def write_state_bytes(folder, data):
+    """記録のファイルを、data（バイト）にする。一時のファイルに書いてから置き換えるので、途中で止まっても、壊れた記録が残らない。
 
     一時のファイルの名前に、プロセスの番号を入れる。stop と status が同時に動いても、同じ一時のファイルに書き込まない。
     一時のファイルは、シンボリックリンクをたどらずに作る（設計書の 3.10）。前に残った同じ名前のもの（リンクなら、
@@ -700,7 +876,7 @@ def write_state(folder, state):
             os.close(descriptor)
             raise
         with file:
-            file.write(dump(state).encode("ascii"))
+            file.write(data)
         for attempt in range(21):
             try:
                 os.replace(temporary, path)
@@ -715,6 +891,11 @@ def write_state(folder, state):
         except OSError:
             pass
         raise
+
+
+def write_state(folder, state):
+    """記録を書く。書き方は、write_state_bytes のとおりである。"""
+    write_state_bytes(folder, dump(state).encode("ascii"))
 
 
 def keep_result(folder, state):
@@ -792,16 +973,44 @@ def open_log(path):
         raise
 
 
+def take_lock(folder):
+    """start のロック（空のファイル）を作る。作れたら、ロックの場所を返す（設計書の 3.10）。
+
+    同じ作業フォルダで、同じ瞬間に動いた2つの start が、2つとも取り始めないようにする（REQ-910）。
+    O_CREAT と O_EXCL で作るので、作れるのは、1つの start だけである。シンボリックリンクは、たどらない。
+    もうあるロックが、LOCK_STALE_SECONDS 秒以下の新しさなら、ほかの start が、いま取り始めているところである。
+    F24 にして、そのロックは消さない。それより古いロックは、強制的に止められた start が残したものなので、
+    1回だけ、消して作り直す。見ている間に、ほかの start が消したときも、1回だけ作り直す。
+    ほかの OSError（作るとき、見るとき、消すとき）は、F29 にする。
+    """
+    path = os.path.join(folder, LOCK_NAME)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    for last in (False, True):
+        try:
+            os.close(os.open(path, flags, 0o600))
+            return path
+        except FileExistsError:
+            if last:  # F24。取り直すのは、1回だけである
+                raise Stop(2, START_IN_PROGRESS, bare=True)
+            try:
+                age = abs(time.time() - os.lstat(path).st_mtime)  # リンクは、たどらない
+                if age <= LOCK_STALE_SECONDS:  # F24。file も tshark も入れない
+                    raise Stop(2, START_IN_PROGRESS, bare=True)
+                os.remove(path)
+            except FileNotFoundError:
+                pass  # 見ている間に、ほかの start が消した。もう1回だけ、作る
+            except OSError as error:  # F29
+                raise cannot_create(error)
+        except OSError as error:  # F29
+            raise cannot_create(error)
+
+
 def reserve_file(folder, started):
-    """キャプチャのフォルダを作り、キャプチャのファイルの名前を決めて、空のまま作って押さえる。その場所を返す。
+    """キャプチャのファイルの名前を決めて、空のまま作って押さえる。その場所を返す。
 
     dumpcap は、あるファイルを、何も言わずに上書きする。だから、O_EXCL で押さえてから渡す（REQ-915）。
     同じ名前のファイルがあれば、-2、-3、… を付ける。権限は、持ち主だけが読み書きできる 0600 にする。
     """
-    try:
-        os.makedirs(folder, exist_ok=True)
-    except OSError as error:  # F29。wireshark-captures という名前のふつうのファイルがあるときも、ここに入る
-        raise cannot_create(error)
     stem = "capture-" + started.strftime("%Y%m%d-%H%M%S")
     number = 1
     while True:
@@ -813,15 +1022,6 @@ def reserve_file(folder, started):
             number += 1
         except OSError as error:  # F29
             raise cannot_create(error)
-
-
-def remove_if_empty(path):
-    """取り始めに失敗したときに、自分で押さえたファイルを、0 バイトのままなら消す。消せなくても、そのままにする。"""
-    try:
-        if os.path.getsize(path) == 0:
-            os.remove(path)
-    except OSError:
-        pass
 
 
 # ---- dumpcap を探し、取る口の一覧を読み、動いているかを見分ける（設計書の 3.6、4.5、6章） ----
@@ -1061,21 +1261,35 @@ def capturing(state, folder):
 
 # ---- 取り始める（設計書の 4.6） ----
 
+def check_recorded_capture(folder):
+    """記録があれば読んで、前のキャプチャを確かめる（設計書の 4.6 の 2 と、6 の 5）。
+
+    読めなければ F28、まだ取っていれば F24（REQ-910）にする。どちらも、結果に tshark を入れない。
+    start は、ロックを取った後にも、もう一度確かめるが、どこで分かっても、同じ形にする。
+    取っていなくて、結果をまだ記録に入れていなければ、ここで作って入れる。ログと記録を、新しいキャプチャのものに
+    する前に、前のキャプチャの結果を、前のキャプチャのログから作るためである。記録を書けなくても、先へ進む。
+    """
+    state = read_state(folder)  # F28
+    if state is None:
+        return
+    if capturing(state, folder):  # F24
+        raise Stop(2, "この作業フォルダでは、もうキャプチャを取っています。一度に取れるのは、1つだけです。"
+                      "stop で止めてから、取り始めてください。", file=capture_place(folder, state["file"]), bare=True)
+    if state["result"] is None:
+        keep_result(folder, state)
+
+
 def prepare_start(options):
-    """start の初めの確かめ（OS と、記録）。tshark を探す前にする。何も作らない。"""
+    """start の初めの確かめ（OS と、キャプチャのフォルダと、記録）。tshark を探す前にする。
+
+    何も作らない（前のキャプチャの結果を、記録に入れるほかは）。
+    """
     if sys.platform not in ("win32", "linux"):  # F30。記録も読まず、プロセスも動かさない
         raise Stop(2, f"この版では、キャプチャを取れるのは、Windows と Linux だけです。この OS（{sys.platform}）では、取り始めません。"
                       "既にあるキャプチャを調べる操作（overview、list、detail）は、使えます。")
     folder = capture_folder()
-    state = read_state(folder)  # F28
-    if state is None:
-        return
-    if capturing(state, folder):  # F24（REQ-910）
-        raise Stop(2, "この作業フォルダでは、もうキャプチャを取っています。一度に取れるのは、1つだけです。"
-                      "stop で止めてから、取り始めてください。", file=state["file"])
-    # ログと記録を、新しいキャプチャのものにする前に、前のキャプチャの結果を、前のキャプチャのログから作って入れる
-    if state["result"] is None:
-        keep_result(folder, state)
+    refuse_linked_folder(folder)  # F29。リンクなら、記録も読まない
+    check_recorded_capture(folder)  # F28、F24
 
 
 def dumpcap_arguments(interface, capture_filter, seconds, file):
@@ -1124,7 +1338,7 @@ def launch(command, log):
         return subprocess.Popen(command, start_new_session=True, **settings)
     except OSError as error:  # F27
         raise Stop(1, f"dumpcap を動かせませんでした（{type(error).__name__}: {cut(str(error))}）。"
-                      "キャプチャは取っていません。dumpcap を動かせるかを確かめてください。")
+                      + NOT_CAPTURED + "dumpcap を動かせるかを確かめてください。")
 
 
 def has_file_line(log):
@@ -1134,7 +1348,9 @@ def has_file_line(log):
 
 def start_failure(log, interface):
     """取り始める前に終わった dumpcap のログの文で、失敗を分ける（F20〜F23、F27）。終了コードは、どれも同じなので見ない。"""
-    if "wpcap.dll" in log or "Npcap" in log:  # F20
+    # F20 は、取る口の一覧（list_interfaces）と同じ、2つの言葉で見分ける。Npcap という言葉だけでは、F20 にしない。
+    # Windows の口の名前には、Npcap が入ることがあり（Npcap Loopback Adapter）、dumpcap は、その名前をログに書く
+    if "wpcap.dll" in log or "npcap.com" in log:  # F20
         return Stop(2, NO_NPCAP, dumpcap_message=log)
     if "You do not have permission to capture" in log:  # F21。権限を変えるコマンドは、動かさない（REQ-917）
         if sys.platform == "win32":
@@ -1150,7 +1366,7 @@ def start_failure(log, interface):
         return Stop(2, f"取る口 {cut(interface)} が見つからないか、使えません。" + PICK_FROM_LIST, dumpcap_message=log)
     if "Invalid capture filter" in log:  # F23（REQ-914）
         return Stop(2, BAD_CAPTURE_FILTER, dumpcap_message=log)
-    return Stop(1, "dumpcap が、思わぬ終わり方をしました。キャプチャは取っていません。dumpcap のメッセージを見てください。",
+    return Stop(1, "dumpcap が、思わぬ終わり方をしました。" + NOT_CAPTURED + "dumpcap のメッセージを見てください。",
                 dumpcap_message=log)  # F27
 
 
@@ -1176,14 +1392,141 @@ def wait_until_ready(process, log_path, interface):
             except subprocess.TimeoutExpired:
                 pass
             raise Stop(1, f"dumpcap が、{READY_TIME_LIMIT} 秒たっても、取り始めませんでした。dumpcap を止めました。"
-                          "キャプチャは取っていません。取る口を確かめてください。", dumpcap_message=read_text(log_path))
+                          + NOT_CAPTURED + "取る口を確かめてください。", dumpcap_message=read_text(log_path))
         time.sleep(0.05)
+
+
+def catch_sigterm():
+    """Linux で、SIGTERM の扱いを、SystemExit(143) を起こす関数に変える。(変えたか, 前の扱い) を返す（設計書の 4.6）。
+
+    SIGTERM のふつうの扱いは、片づけをせずに、すぐ終わる。CLI は、時間切れのときなどに、動かしたコマンドに SIGTERM を
+    送ることがある。例外にすれば、start の片づけが動き、dumpcap も、ロックも、書きかけの記録も残らない。
+    終了コードは、143（128 + 15）になる。結果は、書かない。
+    Windows では、変えない（Windows には、ほかのプロセスから送れる SIGTERM がない）。
+    主スレッドでない所から動かされたとき（signal.signal が ValueError を起こす）は、変えずに進む。
+    """
+    if sys.platform != "linux":
+        return False, None
+
+    def terminate(number, frame):
+        raise SystemExit(143)
+    try:
+        return True, signal.signal(signal.SIGTERM, terminate)
+    except ValueError:
+        return False, None
+
+
+def leftover_message(message, file):
+    """取り始めに失敗した start の message を、押さえたファイルが残ったことを伝える文にして返す（設計書の 4.6 の「取りかけのファイル」）。
+
+    message の中の「キャプチャは取っていません。」の文を、残ったファイルの文に置き換える。その文がない message では、
+    終わりに足す。フォルダの部分は、いつも CAPTURE_FOLDER/ と書く。結果に、file の項目は足さない。
+    """
+    left = (f"dumpcap が書きかけたキャプチャのファイル（{CAPTURE_FOLDER}/{os.path.basename(file)}）が、残っています。"
+            "中身は、途中までです。スクリプトは消さないので、要らなければ、消してください。")
+    return message.replace(NOT_CAPTURED, left, 1) if NOT_CAPTURED in message else message + left
+
+
+def undo_start(folder, progress, error):
+    """取り始めに失敗した start の片づけの 1〜3（設計書の 4.6）。error は、起きた例外である。
+
+    この順にする。dumpcap が動いている間は、ファイルの大きさが変わるからである。
+    1. 動かした dumpcap が、まだ動いていれば止める。動かした Popen を持っているので、プロセスを確かめずに止められる。
+    2. 新しいキャプチャの記録を書いていたら、記録を、前の記録に戻す。前の記録が「ない」なら、記録を消す。
+       戻せなくても、先へ進む（止めた dumpcap を指す、新しい記録が残る）。
+    3. 押さえたファイルが 0 バイトのままなら、消す。消すのは、自分で押さえた、0 バイトのファイルだけである。
+       0 バイトでなければ、取りかけでも、取ったデータなので、消さずに残し（REQ-916）、失敗の message で伝える。
+       Ctrl+C や SIGTERM で止められたときは、結果を書かないので、message はない。ファイルは、残る。
+    """
+    process = progress["process"]
+    if process is not None and process.poll() is None:
+        process.kill()
+        try:
+            process.wait(timeout=STOP_WAIT)
+        except subprocess.TimeoutExpired:
+            pass
+    if progress["written"]:
+        try:
+            if progress["previous"] is None:
+                os.remove(os.path.join(folder, STATE_NAME))
+            else:
+                write_state_bytes(folder, progress["previous"])
+        except OSError:
+            pass
+    file = progress["file"]
+    if file is not None:
+        try:
+            if os.path.getsize(file) == 0:
+                os.remove(file)
+            elif isinstance(error, Stop):
+                error.message = leftover_message(error.message, file)
+        except OSError:
+            pass
+
+
+def begin_capture(tshark, dumpcap, options, capture_filter, seconds, started, folder, progress):
+    """start の、ロックを取る所から、取り始めたのを確かめる所まで（設計書の 4.6 の、6 の 4 から 10）。成功の結果を返す。
+
+    作ったものと、動かしたものは、そのつど progress に覚える。失敗したときに、do_start が片づけるためである。
+    """
+    progress["lock"] = take_lock(folder)  # F24、F29
+    # ロックを取るまでの間に、ほかの start が取り始めたときのために、記録を、もう一度確かめる
+    check_recorded_capture(folder)  # F28、F24
+    try:
+        # 前の記録を、バイトのまま覚える。取り始めに失敗したら、記録を、この形に戻す。記録がなければ None である
+        progress["previous"] = read_state_bytes(folder)
+    except OSError:  # F28。確かめた後で、読めないものに置き換えられた
+        raise unreadable_state()
+    file = progress["file"] = reserve_file(folder, started)  # F29
+    log_path = os.path.join(folder, LOG_NAME)
+    args = dumpcap_arguments(options.interface, capture_filter, seconds, file)
+    log = open_log(log_path)  # F29。リンクや、ふつうのファイルでないものは、開かない
+    try:
+        process = progress["process"] = launch([dumpcap] + args, log)  # F27
+    finally:
+        log.close()  # dumpcap に渡した後は、自分の側のファイルを閉じる
+    identity = process_identity(process.pid)  # 取り始めるのを待つ前に読む
+    if identity is None:  # F27
+        # 見分ける値のない記録の dumpcap は、後で「取っている」にならず、stop は止める指示を送れない。
+        # まだ Popen を持っているうちに、自分で止めて、取るのをやめる（片づけ）。記録は書かない。
+        # 終わったが片付けていない dumpcap も、値は読める（Linux の Z、Windows の、Popen が持つハンドル）
+        if sys.platform == "win32":
+            how = "もう一度試してください。"
+        else:
+            how = ("/proc/<番号>/stat を読めるかを確かめてください"
+                   "（/proc を hidepid の設定で使っていると、権限を付けた dumpcap の情報を読めないことがあります）。")
+        raise Stop(1, "dumpcap を動かしましたが、そのプロセスを確かめられませんでした。確かめられないと、後で止められないので、"
+                      "dumpcap を止めて、取るのをやめました。" + NOT_CAPTURED + how)
+    # 記録は、取り始めるのを待つ前に書く。待つ間に start が止められても、動いている dumpcap を、stop で止められる。
+    # started_at と started は、dumpcap を動かす前の時刻である。dumpcap は、長さを、File: の行が出るより前から数える
+    started_at = started.isoformat(timespec="seconds")
+    state = {"pid": process.pid, "identity": identity, "file": file, "interface": options.interface,
+             "capture_filter": capture_filter, "started_at": started_at, "started": started.timestamp(),
+             "duration": options.duration, "stop_after_seconds": seconds, "size_limit_kb": CAPTURE_SIZE_LIMIT_KB,
+             "dumpcap": dumpcap, "args": args, "stop_sent": False, "result": None}
+    progress["written"] = True  # 書いている途中で止められたときも、片づけで、記録を、前の記録に戻す
+    try:
+        write_state(folder, state)
+    except OSError as error:  # F29。記録がないと、止められないので、取るのをやめる。記録には、触れていない
+        progress["written"] = False
+        raise cannot_create(error)
+    wait_until_ready(process, log_path, options.interface)  # F20〜F23、F27
+    # 動いている dumpcap を、書いた記録から見分けられるかを確かめる。stop と status が使うのと、同じ関数である。
+    # 見分けられないと（dumpcap が、別の名前のプログラムを通して動くときなど）、status は、すぐに「止まった」と言い、
+    # stop は、何も送らない。呼ぶ順は、いつも、capture_is_running が先、poll() が後である。逆にすると、
+    # 2つの間に dumpcap が終わったときに、誤って F27 になる。もう終わった dumpcap は、F27 にしない
+    if not capture_is_running(state) and process.poll() is None:  # F27
+        raise Stop(1, "dumpcap を動かしましたが、動いている dumpcap を、スクリプトが見分けられませんでした。"
+                      "見分けられないと、後で止められないので、dumpcap を止めて、取るのをやめました。" + NOT_CAPTURED
+                      + "dumpcap が、別の名前のプログラムを通して動く形（包みのスクリプトなど）になっていないかを確かめてください。")
+    return start_report(tshark, dumpcap, args, file, options, capture_filter, started_at, seconds)
 
 
 def do_start(tshark, options):
     """start：dumpcap を裏で動かして、キャプチャを取り始める。取り始めたら、止まるのを待たずに返す（REQ-906）。
 
-    OS と記録は、main が、tshark を探す前に確かめている（prepare_start）。
+    OS と、キャプチャのフォルダと、記録は、main が、tshark を探す前に確かめている（prepare_start）。
+    ここでは、設計書の 4.6 の 4 から 11 を進める。
     """
     dumpcap = need_dumpcap(tshark)  # F19
     # 取るのは、この PC の、一覧にある取る口だけである。一覧の name と、1文字も違わないときだけ取る（REQ-904、REQ-905）
@@ -1192,89 +1535,56 @@ def do_start(tshark, options):
     seconds = CAPTURE_TIME_LIMIT if options.duration is None else options.duration
     capture_filter = options.capture_filter or None  # 空の文字列は、書かなかったものとして扱う（REQ-913）
     folder = capture_folder()
-    # 成功の結果の長さを、dumpcap を動かす前に確かめる。取り始めた後で F17 を返すと、dumpcap だけが取り続けてしまう
+    # now() を呼ぶのは、この1回だけである。キャプチャの名前の日時と、started_at と、started は、同じ日時になる
     started = now()
+    # 成功の結果の長さを、dumpcap を動かす前に確かめる。取り始めた後で F17 を返すと、dumpcap だけが取り続けてしまう
     trial = os.path.join(folder, f"capture-{started.strftime('%Y%m%d-%H%M%S')}-9999.pcapng")
     trial_args = dumpcap_arguments(options.interface, capture_filter, seconds, trial)
     trial_report = start_report(tshark, dumpcap, trial_args, trial, options, capture_filter,
                                 started.isoformat(timespec="seconds"), seconds)
     if len(dump(trial_report)) > RESULT_CHARS:  # F17。まだ何も作っていない
         raise Stop(2, too_long(RESULT_CHARS), bare=True)
-    file = reserve_file(folder, started)  # F29
-    log_path = os.path.join(folder, LOG_NAME)
-    args = dumpcap_arguments(options.interface, capture_filter, seconds, file)
     try:
-        log = open_log(log_path)  # F29。リンクや、ふつうのファイルでないものは、開かない
-        try:
-            process = launch([dumpcap] + args, log)  # F27
-        finally:
-            log.close()  # dumpcap に渡した後は、自分の側のファイルを閉じる
-    except BaseException:
-        # dumpcap は動いていない。押さえたファイルは、0 バイトのままなら消す。記録は書かない
-        remove_if_empty(file)
-        raise
+        os.makedirs(folder, exist_ok=True)
+    except OSError as error:  # F29。wireshark-captures という名前のふつうのファイルがあるときも、ここに入る
+        raise cannot_create(error)
+    refuse_linked_folder(folder)  # F29。初めに確かめた後で、リンクに置き換えられたときのため
+    # ここから後は、どの形で終わるときも（成功、失敗、思わぬ誤り、Ctrl+C、SIGTERM）、片づける
+    progress = {"lock": None, "previous": None, "file": None, "process": None, "written": False}
+    changed, handler = False, None
     try:
-        identity = process_identity(process.pid)  # 取り始めるのを待つ前に読む
-        if identity is None:  # F27
-            # 見分ける値のない記録の dumpcap は、後で「取っている」にならず、stop は止める指示を送れない。
-            # まだ Popen を持っているうちに、自分で止めて、取るのをやめる（下の except）。押さえたファイルは、0 バイトのままなら消す。
-            # 終わったが片付けていない dumpcap も、値は読める（Linux の Z、Windows の、Popen が持つハンドル）
-            if sys.platform == "win32":
-                how = "もう一度試してください。"
-            else:
-                how = ("/proc/<番号>/stat を読めるかを確かめてください"
-                       "（/proc を hidepid の設定で使っていると、権限を付けた dumpcap の情報を読めないことがあります）。")
-            raise Stop(1, "dumpcap を動かしましたが、そのプロセスを確かめられませんでした。確かめられないと、後で止められないので、"
-                          "dumpcap を止めて、取るのをやめました。キャプチャは取っていません。" + how)
-        wait_until_ready(process, log_path, options.interface)  # F20〜F23、F27
-        started = now()  # dumpcap の長さは、File: の行が出たときから数えられる
-        state = {"pid": process.pid, "identity": identity, "file": file, "interface": options.interface,
-                 "capture_filter": capture_filter, "started_at": started.isoformat(timespec="seconds"),
-                 "started": started.timestamp(), "duration": options.duration, "stop_after_seconds": seconds,
-                 "size_limit_kb": CAPTURE_SIZE_LIMIT_KB, "dumpcap": dumpcap, "args": args, "stop_sent": False,
-                 "result": None}
+        changed, handler = catch_sigterm()
         try:
-            write_state(folder, state)
-        except OSError as error:  # F29。記録がないと、止められないので、取るのをやめる
-            raise cannot_create(error)
-    except BaseException:
-        # 取り始めに失敗した。動いていれば、自分で動かした dumpcap なので止める。押さえたファイルは、0 バイトのままなら消す。
-        # 記録は、新しいキャプチャのものに書き換えない
-        if process.poll() is None:
-            process.kill()
+            report = begin_capture(tshark, dumpcap, options, capture_filter, seconds, started, folder, progress)
+        except BaseException as error:
+            undo_start(folder, progress, error)  # 片づけの 1〜3。dumpcap を止め、記録を戻し、押さえたファイルを見る
+            raise
+        # dumpcap が終わるのを、わざと待たない。returncode を 0 にしておくと、Python が ResourceWarning を書かない。
+        # 取り始めるのを待つ間と、失敗の片づけの間は、0 にしない。0 にすると、poll() は dumpcap を見ずに 0 を返し、
+        # kill() は何もしなくなる。記録は、ここでは書かない（dumpcap を動かした直後に、書いてある）
+        progress["process"].returncode = 0
+        return report
+    finally:
+        # 片づけの 4。自分で取ったロックを消す。消せなくても、そのままにする。ロックを取れなかったときは、消さない
+        # （あるのは、ほかの start のロックである）。SIGTERM の扱いは、前の扱いに戻す。前の扱いが None のとき
+        # （Python の外で置かれた扱い）は、既定に戻す
+        if progress["lock"] is not None:
             try:
-                process.wait(timeout=STOP_WAIT)
-            except subprocess.TimeoutExpired:
+                os.remove(progress["lock"])
+            except OSError:
                 pass
-        remove_if_empty(file)
-        raise
-    # dumpcap が終わるのを、わざと待たない。returncode を 0 にしておくと、Python が ResourceWarning を書かない。
-    # 取り始めるのを待つ間は、0 にしない。0 にすると、poll() は dumpcap を見ずに 0 を返し、kill() は何もしなくなる
-    process.returncode = 0
-    return start_report(tshark, dumpcap, args, file, options, capture_filter, state["started_at"], seconds)
+        if changed:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL if handler is None else handler)
 
 
 # ---- 止める、取っているかを見る（設計書の 4.7、4.8） ----
-
-def capture_place(folder, file):
-    """記録の file が指すキャプチャを、読むときの場所。記録のフォルダと、file の名前の部分をつないだ場所である（設計書の 3.10）。
-
-    記録の file の場所そのものは、たどらず、開かない。記録とキャプチャは、いつも同じフォルダに作るので、名前の部分で足りる。
-    file が文字列でないとき（手で書き換えた記録の、数や真偽値など）は、None を返す（キャプチャのファイルはないものとする）。
-    整数を open に渡すと、開いているファイルの番号として読まれ、閉じたときに、スクリプトの標準出力などが閉じてしまう。
-    NUL の文字や、ファイルの名前にできない文字を含む文字列は、os.path.isfile が偽になるので、open_regular が開かない。
-    """
-    if not isinstance(file, str):
-        return None
-    return os.path.join(folder, os.path.basename(file))
-
 
 def count_packets(path):
     """キャプチャのファイル（pcapng）を、ブロックごとにたどり、(パケットの数, 最後が切れているか, 大きさ) を返す。
 
     読むだけで開く。書き換えない（REQ-603）。ブロックの中身は読み飛ばす。大きさは、開いたファイルの os.fstat で見る
     （同じ場所を、もう一度たどらない）。ファイルがないとき、0 バイトのとき、ふつうのファイルでないとき（名前付きパイプなど。
-    open_regular）、path が None のとき（記録の file が文字列でない。capture_place）は、(0, False, 0) である。
+    open_regular）は、(0, False, 0) である。
     """
     try:
         file = open_regular(path)
@@ -1312,13 +1622,20 @@ def stopped_facts(folder, state):
     log_path = os.path.join(folder, LOG_NAME)
     log = read_text(log_path)
     final = final_lines(log)
-    # キャプチャのファイルは、記録のフォルダと、記録の file の名前の部分をつないだ場所で読む。
-    # 記録の file が文字列でないときは、ファイルがないとする（packets は 0、cut は false、大きさは 0）
+    # キャプチャのファイルは、記録のフォルダと、記録の file の名前の部分をつないだ場所で読む
     packets, broken, size = count_packets(capture_place(folder, state["file"]))
     try:
-        changed = os.path.getmtime(log_path)
+        # ログの更新時刻は、ナノ秒の整数で読む。秒より細かい部分があるかを、正しく見るためである
+        changed = os.stat(log_path).st_mtime_ns
     except OSError:
         changed = None
+    late = False  # ログの最後の更新が、長さ（か上限の時間）の過ぎた頃か、それより後か
+    if changed is not None:
+        # started は、dumpcap を動かす前の時刻である。長さで止まれば、ログの更新時刻は、started に秒数を足した時刻より
+        # 後になる。余裕は、時計と、ファイルの時刻のずれの分である。更新時刻に、秒より細かい部分がないときは、
+        # 時刻のきざみが粗いファイルシステム（FAT32 は 2 秒きざみ）とみなして、余裕を広げる
+        margin = REASON_MARGIN + (COARSE_TIME_STEP if changed % 10 ** 9 == 0 else 0)
+        late = changed / 10 ** 9 >= state["started"] + state["stop_after_seconds"] - margin
     # 止まった理由は、上から順に決める。dumpcap は、止まった理由を書かない
     if state["stop_sent"] is True:
         reason = "stop"  # 止める指示で止めた。強制的に止めたときも、これである
@@ -1326,14 +1643,13 @@ def stopped_facts(folder, state):
         reason = "other"  # 止める指示より前に、ほかから強制的に止められたか、落ちた
     elif size >= state["size_limit_kb"] * 1000:
         reason = "size_limit"
-    elif changed is not None and changed >= state["started"] + state["stop_after_seconds"] - 2:
-        # ファイルの更新時刻の細かさは、ファイルシステムで違う（FAT32 は 2 秒）。だから、2 秒の余裕を見る
+    elif late:
         reason = "time_limit" if state["duration"] is None else "duration"
     else:
-        reason = "other"
+        reason = "other"  # 余裕より前に止まった（取る口がなくなった、パイプが閉じた、など）
     stopped_at = None
     if final and changed is not None:  # 最後の数の行がないときは、ログの更新時刻は、取り始めた時刻のままである
-        stopped_at = datetime.datetime.fromtimestamp(changed).astimezone().isoformat(timespec="seconds")
+        stopped_at = datetime.datetime.fromtimestamp(changed / 10 ** 9).astimezone().isoformat(timespec="seconds")
     facts = {"stopped_at": stopped_at, "reason": reason, "packets": packets,
              "dropped": sum(int(line.group(2)) for line in final) if final else None, "cut": broken}
     if reason == "other":
@@ -1344,11 +1660,9 @@ def stopped_facts(folder, state):
 def stop_message(reason, broken):
     """止まったキャプチャの message。reason と、最後が切れているか（cut）だけで決まる。
 
-    reason が、5つのどれでもないとき（手で書き換えた記録の "result": {} など）は、「キャプチャは、止まっています。」である。
+    だから、message は、記録に入れずに、そのつど作り直せる。reason は、5つのどれかである（記録を読むときに確かめてある）。
     切れている文は、cut が true のときだけ足す。
     """
-    if not isinstance(reason, str):
-        reason = None  # 手で書き換えた記録では、文字列でない値（配列など）も入りうる
     message = {
         "stop": "止める指示で、キャプチャを止めました。",
         "duration": "頼まれた長さが過ぎたので、キャプチャが自動で止まりました。",
@@ -1357,32 +1671,35 @@ def stop_message(reason, broken):
                       "キャプチャが自動で止まりました。",
         "other": "キャプチャは、止める指示より前に止まりました。取る口がなくなった、パイプが閉じた、"
                  "CLI が dumpcap を止めた、dumpcap が落ちた、などです。dumpcap のメッセージ（dumpcap_message）を見てください。",
-    }.get(reason, "キャプチャは、止まっています。")
-    if broken is True:
+    }[reason]
+    if broken:
         message += "ファイルの最後が、パケットの途中で切れています。overview が、最後まで読めないという失敗になることがあります。"
     return message
 
 
-def capture_report(state, facts=None, prefix=""):
+def capture_report(folder, state, facts=None, prefix=""):
     """stop と status の成功の結果を作る。facts がないときは、取っている間の結果である。
 
     キャプチャの中身は、返さない（REQ-909）。返すのは、場所、時刻、パケットの数、止まった理由だけである。
+    記録の文字列は、だれでも書ける値である。file は、記録の文字そのものではなく、キャプチャのフォルダと、
+    記録の file の名前の部分をつないだ場所を返す。interface と capture_filter は、120 文字で切って返す（REQ-607）。
+    facts は、スクリプトが作ったものか、記録を読むときに形を確かめたもの（valid_result）である。
     """
-    # 取っているかは、facts があるかだけで決める。空の結果（手で書き換えた記録の "result": {}）でも、止まっている
     capturing = facts is None
     if capturing:
-        message, facts = "キャプチャを取っています。", {}
+        message = "キャプチャを取っています。"
+        facts = dict.fromkeys(("stopped_at", "reason", "packets", "dropped", "cut"))
     else:
-        if not isinstance(facts, dict):
-            facts = {}  # 記録の result が、JSON のオブジェクトでない（手で書き換えた記録）。項目は、どれも null にする
-        message = prefix + stop_message(facts.get("reason"), facts.get("cut"))
-    result = {"ok": True, "message": message, "capturing": capturing, "file": state["file"],
-              "interface": state["interface"], "capture_filter": state["capture_filter"],
+        message = prefix + stop_message(facts["reason"], facts["cut"])
+    capture_filter = state["capture_filter"]
+    result = {"ok": True, "message": message, "capturing": capturing, "file": capture_place(folder, state["file"]),
+              "interface": cut(state["interface"]),
+              "capture_filter": None if capture_filter is None else cut(capture_filter),
               "started_at": state["started_at"], "stop_at": stop_time(state["started_at"], state["stop_after_seconds"]),
-              "stopped_at": facts.get("stopped_at"), "reason": facts.get("reason"), "packets": facts.get("packets"),
-              "dropped": facts.get("dropped"), "cut": facts.get("cut")}
-    if facts.get("reason") == "other":
-        result["dumpcap_message"] = facts.get("dumpcap_message", "")
+              "stopped_at": facts["stopped_at"], "reason": facts["reason"], "packets": facts["packets"],
+              "dropped": facts["dropped"], "cut": facts["cut"]}
+    if facts["reason"] == "other":
+        result["dumpcap_message"] = facts["dumpcap_message"]
     return result
 
 
@@ -1432,76 +1749,142 @@ def send_ctrl_break(pid):
         pass  # 止まらなければ、もう一度送り、それでも止まらなければ、強制的に止める
 
 
-def stop_on_windows(folder, state):
-    """Windows で、記録の dumpcap を止める。os.kill は使わない。
+def open_dumpcap(kernel, state):
+    """Windows で、記録の dumpcap を、止められる権限で開き、capture_is_running で確かめる。(ハンドル, 誤りの番号) を返す。
 
-    先に、dumpcap のハンドルを開き、止まったと分かるまで閉じない。開いている間は、番号が使い回されないので、
-    確かめたプロセスと、止める指示を送るプロセスが、同じものになる。強制的に止めるのも、このハンドルで行う。
-    pid が、プロセスの番号として使える整数でなければ、開かずに、止まったとする。
+    開けて、確かめが合ったときは、(ハンドル, None) である。ハンドルは、呼んだ所が閉じる。ハンドルを開いている間は、
+    プロセスの番号が使い回されないので、確かめたプロセスは、開いたプロセスと同じである。
+    開けなかったとき（OpenProcess が NULL を返した）は、(None, 誤りの番号) である。誤りの番号は、ほかの関数を呼ぶ前に読む。
+    確かめが合わないとき（記録の dumpcap でない、もう終わっている）は、ハンドルを閉じて、(None, None) を返す。
+    pid が、プロセスの番号として使える整数でなければ、開かずに、(None, None) を返す。
     """
     pid = state["pid"]
     if not valid_pid(pid):
-        return
-    kernel = windows_kernel()
+        return None, None
     handle = kernel.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, False, pid)
     if not handle:
-        # 開けない。誤りの番号は、ほかの関数を呼ぶ前に読む（capture_is_running も OpenProcess を呼ぶ）
-        code = ctypes.get_last_error()
-        # 「取っている」で、もう一度確かめる（capture_is_running は、問い合わせの権限だけで開く）。
-        # まだ取っていれば、プロセスはあるのに、止める権限がない（管理者として動かした dumpcap など）。
-        # 止まったとして結果を書くと、F24 と F25 が効かなくなる。何も送らず、記録も書かずに、思わぬ誤り（F16）にする
-        if capturing(state, folder):
-            raise RuntimeError(f"cannot open dumpcap (pid {pid}) to stop it (Windows error {code})")  # F16
-        return  # プロセスがない。止まったとする
+        return None, ctypes.get_last_error()
+    verified = False
     try:
-        if not capturing(state, folder):
-            return  # 確かめが合わない。何も送らない
-        log_path = os.path.join(folder, LOG_NAME)
-
-        def running():
-            # 待ち時間 0 で見る。長く待つと、ファイルを閉じた後も残る dumpcap を、止まっていないとしてしまう
-            return kernel.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT and not final_lines(read_text(log_path))
-        time.sleep(STOP_GRACE)
-        if not running():
-            return
-        mark_stop_sent(folder, state)
-        for force in (False, False, True):
-            if force:
-                kernel.TerminateProcess(handle, 1)
-            else:
-                send_ctrl_break(pid)
-            if not wait_while(running, STOP_WAIT):
-                return
-        raise RuntimeError(f"dumpcap (pid {pid}) is still running after TerminateProcess")  # F16
+        verified = capture_is_running(state)
     finally:
-        kernel.CloseHandle(handle)
+        if not verified:  # 確かめが合わないときも、確かめの途中で誤りが起きたときも、ハンドルを閉じる
+            kernel.CloseHandle(handle)
+    return (handle, None) if verified else (None, None)
+
+
+def send_stop_on_windows(kernel, handle, folder, state):
+    """Windows で、開いて確かめたハンドルの dumpcap に、止める指示を送る。止まったら返る。os.kill は使わない。
+
+    止める指示（Ctrl+Break）を2回まで送り、止まらなければ、このハンドルで、強制的に止める（TerminateProcess）。
+    だから、止める指示が、別のプロセスに届くことがない。ログに、最後の数の行があれば（ファイルは、もう閉じている。
+    「取っている」でない）、何も送らない。
+    """
+    log_path = os.path.join(folder, LOG_NAME)
+
+    def running():
+        # 待ち時間 0 で見る。長く待つと、ファイルを閉じた後も残る dumpcap を、止まっていないとしてしまう
+        return kernel.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT and not final_lines(read_text(log_path))
+    if final_lines(read_text(log_path)):
+        return
+    time.sleep(STOP_GRACE)  # 直前に届いたパケットを、失わないために待つ
+    if not running():
+        return  # 待つ間に、上限で止まった。送らないので、上限の理由になる
+    mark_stop_sent(folder, state)
+    for force in (False, False, True):
+        if force:
+            kernel.TerminateProcess(handle, 1)
+        else:
+            send_ctrl_break(state["pid"])
+        if not wait_while(running, STOP_WAIT):
+            return
+    raise RuntimeError(f"dumpcap (pid {state['pid']}) is still running after TerminateProcess")  # F16
+
+
+def end_lingering_dumpcap(kernel, handle, folder):
+    """Windows の stop の「残ったプロセスの片づけ」（設計書の 4.7）。handle は、開いて確かめた、dumpcap のハンドルである。
+
+    Windows では、dumpcap が、最後の数の行を書いて、ファイルを閉じた後も、プロセスが残ることがあった。
+    残ったプロセスは、もう何も取っていないが、利用者には見えず、だれも終わらせない。
+    終わらせるのは、ログに最後の数の行がある（ファイルを閉じたと分かっている）dumpcap だけである。
+    先に、STOP_WAIT 秒まで、自分で終わるのを待つ。まだ動いていれば、このハンドルで終わらせ、もう一度、STOP_WAIT 秒まで待つ。
+    それでも動いていても、誤りにしない。片づけは、結果を変えない。
+    """
+    if not final_lines(read_text(os.path.join(folder, LOG_NAME))):
+        return
+
+    def alive():
+        return kernel.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT
+    if wait_while(alive, STOP_WAIT):
+        kernel.TerminateProcess(handle, 1)
+        wait_while(alive, STOP_WAIT)
+
+
+def stop_on_windows(folder, state):
+    """Windows の stop。記録の dumpcap を止めて、成功の結果を返す。os.kill は使わない（設計書の 4.7）。
+
+    止める指示を送る前に、dumpcap のハンドルを1回だけ開いて確かめ（open_dumpcap）、止まったと分かって、
+    残ったプロセスの片づけが終わるまで、閉じない。
+    止める権限で開けないのに、まだ取っているとき（管理者として動かした dumpcap など）は、何も送らず、記録も書かずに、
+    思わぬ誤り（F16）にする。止まったとして結果を書くと、F24 と F25 が効かなくなるからである。
+    取っていなければ（プロセスがない）、止まったとして、結果を作る。
+    残ったプロセスの片づけは、成功の結果を返す直前にする（記録の結果を返すときも、結果を作ったときも）。
+    結果は、片づけの前に決めて、記録にも、片づけの前に入れる。
+    """
+    kernel = windows_kernel()
+    handle = None  # 開いて確かめた、dumpcap のハンドル
+    try:
+        if state["result"] is not None:
+            report = capture_report(folder, state, state["result"], ALREADY_STOPPED)
+        else:
+            handle, code = open_dumpcap(kernel, state)
+            if handle:
+                send_stop_on_windows(kernel, handle, folder, state)
+            elif code is not None and capturing(state, folder):
+                # 「取っている」で、もう一度確かめた（capture_is_running は、問い合わせの権限だけで開く）。
+                # プロセスはあるのに、止める権限がない
+                raise RuntimeError(f"cannot open dumpcap (pid {state['pid']}) to stop it (Windows error {code})")  # F16
+            report = capture_report(folder, state, keep_result(folder, state))
+        if not handle:  # 止める手順で、確かめたハンドルを開いていなければ、ここで開いて確かめる
+            handle, code = open_dumpcap(kernel, state)
+        if handle:
+            end_lingering_dumpcap(kernel, handle, folder)
+        return report
+    finally:
+        if handle:
+            kernel.CloseHandle(handle)
 
 
 def do_stop(options):
     """stop：取っているキャプチャを止めて、結果を返す（REQ-908）。tshark も dumpcap も探さない。
 
     もう止まっていれば、記録の結果を返す。何回動かしても、誤りにしない。
+    キャプチャのフォルダがリンクなら、記録もログも読まず、何も送らず、何も書かずに、F29 にする。
     """
     folder = capture_folder()
+    refuse_linked_folder(folder)  # F29
     state = read_state(folder)  # F28
     if state is None:  # F26
         raise Stop(2, "止めるキャプチャがありません。この作業フォルダでは、まだキャプチャを取っていません。")
-    if state["result"] is not None:
-        return capture_report(state, state["result"], "キャプチャは、もう止まっています。")
     if sys.platform == "win32":
-        stop_on_windows(folder, state)
-    elif sys.platform == "linux":
+        return stop_on_windows(folder, state)
+    if state["result"] is not None:
+        return capture_report(folder, state, state["result"], ALREADY_STOPPED)
+    if sys.platform == "linux":
         stop_on_linux(folder, state)
     # ほかの OS では、何も送らない。capture_is_running が、いつも False を返すので、止まったとして結果を作る
-    return capture_report(state, keep_result(folder, state))
+    return capture_report(folder, state, keep_result(folder, state))
 
 
 def do_status(options):
     """status：取っているか、止まったか、止まった理由を返す（REQ-909）。tshark も dumpcap も探さない。
 
     --wait があるときは、止まるまで、0.5 秒ごとに見て、最長で WAIT_LIMIT 秒待つ（REQ-912）。待つだけで、止めない。
+    どの OS でも、プロセスには、何も送らない。Windows で、キャプチャが止まった後に残ったプロセスも、終わらせない。
+    キャプチャのフォルダがリンクなら、記録もログも読まず、何も書かずに、F29 にする（--wait があっても、待たない）。
     """
     folder = capture_folder()
+    refuse_linked_folder(folder)  # F29
     state = read_state(folder)  # F28
     if state is None:
         empty = dict.fromkeys(("file", "interface", "capture_filter", "started_at", "stop_at", "stopped_at", "reason",
@@ -1512,7 +1895,7 @@ def do_status(options):
     while capturing(state, folder):
         left = deadline - time.monotonic()
         if not options.wait or left <= 0:
-            return capture_report(state)
+            return capture_report(folder, state)
         time.sleep(min(0.5, left))
         current = read_state(folder, strict=False)  # 待つ間は、読むだけで、記録を書かない
         if current is not None and current["file"] == state["file"]:
@@ -1520,7 +1903,7 @@ def do_status(options):
     facts = state["result"]
     if facts is None:  # 止まった後の結果を作って、記録に入れる。後の stop が、同じ結果を返せる
         facts = keep_result(folder, state)
-    return capture_report(state, facts)
+    return capture_report(folder, state, facts)
 
 
 class Parser(argparse.ArgumentParser):
@@ -1601,7 +1984,7 @@ def main(argv=None):
         if options.operation in ("overview", "list", "detail"):
             refuse_capture_in_progress(options.capture)  # F25。tshark を探す前に確かめる
         if options.operation == "start":
-            prepare_start(options)  # F30、F28、F24。tshark を探す前に確かめる
+            prepare_start(options)  # F30、F29（リンク）、F28、F24。tshark を探す前に確かめる
         if options.operation in ("stop", "status"):
             # 止めることと、取っているかを見ることには、道具は要らない。tshark も dumpcap も探さない
             code, result = 0, {"stop": do_stop, "status": do_status}[options.operation](options)

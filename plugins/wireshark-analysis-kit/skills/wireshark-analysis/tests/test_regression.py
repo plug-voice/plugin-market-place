@@ -74,6 +74,10 @@ CAPTURE_FOLDER, STATE_NAME, LOG_NAME = "wireshark-captures", ".capture.json", ".
 # ログの「最後の数の行」（設計書の 4.7 の 2）
 FINAL_LINE = re.compile(r"^Packets received/dropped on interface '.*': (\d+)/(\d+) ")
 JAPANESE = re.compile("[ぁ-んァ-ヶ一-龠]")  # 日本語の文字（ひらがな、カタカナ、漢字。test_capture.py と同じ）
+# 作業フォルダの wireshark-captures/ に置く、5つのキャプチャの写しの名前（FIVE と同じ順）。キャプチャの名前の形にする。
+# 記録の file の名前が、この形でないと、読めない記録になる（設計書の 3.10、9.4）。中身は、もとの pcap のままである
+# （tshark は、中身で形式を見分ける）
+COPY_NAMES = tuple("capture-20261213-15300%d.pcapng" % number for number in range(1, 6))
 
 # root かどうかを見分けられるのは、os.getuid がある OS（Linux など）だけ（test_wireshark_analysis.py と同じ）
 AS_ROOT = hasattr(os, "getuid") and (os.getuid() == 0 or os.getgid() == 0)
@@ -266,7 +270,10 @@ def tshark_path():
 def write_state(folder, capture, pid, identity, dumpcap, interface="lo"):
     """folder（wireshark-captures）に、capture を指す記録と、空のログを置く（設計書の 9.4、3.10）。
 
-    記録には、設計書の 3.10 の項目を、そろえて入れる。result は null である。
+    記録には、設計書の 3.10 の項目を、そろえて入れる。result は null である。どの値も、3.10 の表の
+    「読むときに確かめること」に合わせる（設計書の 9.1）。capture の名前の部分は、キャプチャの名前の形
+    （capture-YYYYMMDD-HHMMSS.pcapng）、started_at は、時差の付いた秒までの形、duration は null、
+    stop_after_seconds は 600、args は文字列の並び、stop_sent は false である。pid と identity は、呼ぶ側が、形の合う値を渡す。
     """
     now = datetime.datetime.now().astimezone()
     state = {"pid": pid, "identity": identity, "file": capture, "interface": interface, "capture_filter": None,
@@ -968,6 +975,9 @@ class RegressionTest(unittest.TestCase):
 
         2回目の比べ方（設計書の 9.4）。作業フォルダの wireshark-captures/ に置いた5つのキャプチャの写しで、
         overview、list（引数なしと、条件を1つ）、detail --frames 4（--hex なしと、あり）を動かす（25 個）。同時に動かさず、順に動かす。
+        写しの名前は、キャプチャの名前の形（capture-20261213-153001.pcapng から capture-20261213-153005.pcapng）にする。
+        記録の file の名前が、この形でないと、読めない記録になり（設計書の 3.10）、(3) と (4) の F25 を、確かめられないからである。
+        中身は、もとの pcap のままである。記録のほかの値も、3.10 の形に合わせる（write_state）。
         記録の pid と identity は、(1) 終わったプロセス、(2) 動いている dumpcap でないプロセス、
         (3) 別の作業フォルダ X で、パイプから取っている本物の dumpcap の3通りにする。
         (1) と (2) は、どの OS でも、写しと1文字も違わない。(3) は、Linux では写しと比べ（記録の file が dumpcap の -w と違う）、
@@ -984,8 +994,8 @@ class RegressionTest(unittest.TestCase):
         work = os.path.join(root, "work")
         folder = os.path.join(work, CAPTURE_FOLDER)
         os.makedirs(folder)
-        for capture in FIVE:
-            shutil.copy(capture, folder)
+        for capture, name in zip(FIVE, COPY_NAMES):
+            shutil.copy(capture, os.path.join(folder, name))
         dumpcap = os.path.join(os.path.dirname(tshark_path()), "dumpcap.exe" if os.name == "nt" else "dumpcap")
         # (1) テストが動かして、終わるのを待ったプロセス
         finished = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
@@ -1028,11 +1038,11 @@ class RegressionTest(unittest.TestCase):
                 self.fail("%s：25 個のうち %d 個で、結果が違いました：\n%s" % (mode, len(differing), "\n".join(differing[:10])))
 
         with self.subTest("(1) 終わったプロセスを指す記録"):
-            report("(1) 0.2.0 の写しと比べて", sum((one_capture(os.path.basename(c), finished.pid, 0, "lo", same_as_frozen)
-                                                for c in FIVE), []))
+            report("(1) 0.2.0 の写しと比べて", sum((one_capture(name, finished.pid, 0, "lo", same_as_frozen)
+                                                for name in COPY_NAMES), []))
         with self.subTest("(2) 動いている、dumpcap でないプロセスを指す記録"):
-            report("(2) 0.2.0 の写しと比べて", sum((one_capture(os.path.basename(c), sleeper.pid, 0, "lo", same_as_frozen)
-                                                for c in FIVE), []))
+            report("(2) 0.2.0 の写しと比べて", sum((one_capture(name, sleeper.pid, 0, "lo", same_as_frozen)
+                                                for name in COPY_NAMES), []))
         with self.subTest("(3) と (4) 本物の dumpcap が、別の作業フォルダで取っている"):
             if sys.platform not in ("linux", "win32"):
                 self.skipTest("Linux と Windows のほかの OS では、start が F30 になるので、取らせられません（設計書の 4.6）")
@@ -1075,8 +1085,7 @@ class RegressionTest(unittest.TestCase):
             # Windows では、記録の file を確かめないので（設計書の 6章、12章の30番）、25 個とも F25 になる
             check = same_as_frozen if sys.platform == "linux" else is_f25
             differing = []
-            for capture in FIVE:
-                name = os.path.basename(capture)
+            for name in COPY_NAMES:
                 differing += while_x_captures(
                     "(3) %s の5つのコマンド" % name,
                     lambda _, state, name=name: one_capture(name, state["pid"], state["identity"], state["interface"],
@@ -1102,9 +1111,13 @@ class RegressionTest(unittest.TestCase):
 
         いまのスクリプトを読み込み、subprocess.run を、本物を呼んで引数を記録するものに差し替える（設計書の 9.4）。
         (1)、(2) と、壊れた記録（{）のそれぞれで、overview、list、detail を動かす。引数は、記録がないときと同じで、dumpcap は呼ばれない。
-        JSON として読めて、値が誤っている記録（file に NUL の文字、対になっていないサロゲート、file が数、pid が真偽値、
-        identity が文字列）でも、同じである。壊れた記録と、値が誤っている記録では、結果が 0.2.0 の写しと同じであることも確かめる
-        （調べる操作は、記録の誤りを無視する。設計書の 3.10）。
+        JSON として読めて、値の形が違う記録でも、同じである。値の形が違う記録は、項目のそろった、3.10 の形に合う記録の、
+        1つの値だけを変えた5つである（file の後ろに NUL の文字、file の後ろに、対になっていないサロゲート、file が整数の 123、
+        pid が true、identity が文字列の "x"）。どれも、3.10 の「読めない記録」である。
+        壊れた記録と、値の形が違う記録では、結果が 0.2.0 の写しと同じであることも確かめる
+        （調べる操作は、記録がないときと同じに動く。設計書の 3.10）。
+        調べるキャプチャ（tcp_normal.pcap の写し）の名前は、キャプチャの名前の形にする。(1) と (2) と、値を変える前の記録が、
+        3.10 の形に合う記録（読める記録）になるようにするためである（設計書の 9.1）。
         空の作業フォルダで動かした check と、ほかの3つの操作の後も、作業フォルダは空のままである。
         find_dumpcap を、None を返すものに差し替えても、4つの操作の結果は変わらない。
         """
@@ -1113,7 +1126,7 @@ class RegressionTest(unittest.TestCase):
         work = os.path.join(root, "work")
         folder = os.path.join(work, CAPTURE_FOLDER)
         os.makedirs(folder)
-        capture = shutil.copy(NORMAL, folder)
+        capture = shutil.copy(NORMAL, os.path.join(folder, COPY_NAMES[0]))
         relative = os.path.join(CAPTURE_FOLDER, os.path.basename(capture))
         operations = (["overview", relative], ["list", relative], ["detail", relative, "--frames", "4"])
         tshark = tshark_path()
@@ -1154,9 +1167,9 @@ class RegressionTest(unittest.TestCase):
             write_file(folder, LOG_NAME, b"")
 
         def bad_values(**changes):
-            """JSON のオブジェクトとして読めて、項目もそろっているが、値が誤っている記録を置く。
-            記録の file を使う確かめ（設計書の 3.10 の 3。os.path.realpath など）で、ValueError や TypeError になる値である。
-            調べる操作は、記録の誤りを無視して、0.2.0 と同じに動く（設計書の 3.10 の 2 と、その表）。
+            """JSON のオブジェクトとして読めて、項目もそろっているが、1つの値だけ、形が違う記録を置く。
+            3.10 の表の「読むときに確かめること」に合わないので、読めない記録である。
+            調べる操作は、記録がないときと同じに、0.2.0 と同じに動く（設計書の 3.10 の 2 と、その表）。
             """
             state = write_state(folder, capture, finished.pid, 0, dumpcap)
             state.update(changes)
