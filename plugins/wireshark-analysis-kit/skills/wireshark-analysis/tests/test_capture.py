@@ -722,6 +722,16 @@ def group_members(group):
     return found
 
 
+def sigint_ignored(pid):
+    """Linux で、プロセスが、SIGINT を、無視する設定にしているかを、/proc/<番号>/status の SigIgn で見る。読めなければ False。"""
+    try:
+        with open("/proc/%d/status" % pid, encoding="ascii", errors="replace") as f:
+            ignored = [line.split()[1] for line in f if line.startswith("SigIgn:")]
+        return bool(int(ignored[0], 16) & (1 << (signal.SIGINT - 1)))
+    except (OSError, IndexError, ValueError):
+        return False
+
+
 def children_of(parent):
     """Linux で、親（stat の 4 番目の値）が parent のプロセスの番号を返す。"""
     return [pid for pid in proc_numbers() if (proc_stat(pid) or (None, None, None))[2] == parent]
@@ -1560,7 +1570,8 @@ class CaptureBase(unittest.TestCase):
         Linux では、start_new_session=True を付けて動かす（設計書の 9.1 の「Linux の、プロセスグループの決まり」の (1)）。
         このプロセスを、「記録の、動いている dumpcap」の代わりにするテストがあるからである。Linux では、初めに、SIGINT の
         受け方を、既定（終わる）に決める。本物の SIGINT で、必ず終わるようにするためである（テストを動かした側が、SIGINT を
-        無視する設定にしていても。test_record_that_cannot_be_rewritten の (3)。設計書の 9.4）。
+        無視する設定にしていても。test_record_that_cannot_be_rewritten の (3)。設計書の 9.4）。無視する設定で始まった
+        ときは、受け方を決め終わるまで（長くて 5 秒）待ってから、返す。
         """
         code = "import time; time.sleep(60)"
         if IS_WINDOWS:
@@ -1577,6 +1588,9 @@ class CaptureBase(unittest.TestCase):
             process.wait(timeout=5)
 
         self.addCleanup(stop)
+        if IS_LINUX:
+            self.wait_until(lambda: not sigint_ignored(process.pid), 5,
+                            "眠るだけのプロセスが、SIGINT を、無視する設定のままです")
         return process
 
     def start_pipe(self, writer, *args, cwd=None, events=None, extra=()):
@@ -3074,7 +3088,7 @@ class TakeCaptureTest(CaptureBase):
         """REQ-910、REQ-911：capture_is_running は、記録の dumpcap が動いていて、同じプロセスであるときだけ True を返す。
 
         Linux では、プロセスグループの確かめ（設計書の 6章）も見る。記録の dumpcap が、自分のセッションと、自分のプロセス
-        グループの先頭でなければ、ほかが、どれも合っていても False である。
+        グループの、両方の先頭でなければ、ほかが、どれも合っていても False である（3とおりに動かして見る）。
         """
         writer = self.pipe()
         success(self.start_pipe(writer, "--duration", "30")[0])
@@ -3382,6 +3396,7 @@ class CaptureFailureTest(CaptureBase):
         読めない記録は、{ とだけ書いたもの、項目が欠けたもの、JSON の配列、STATE_BYTES より大きいもの（設計書の 3.8、3.10）と、
         項目はそろっているが、値が、3.10 の表の「読むときに確かめること」に合わないものである。
         started_at に stop_after_seconds 秒を足した時刻を作れない記録も、読めない記録である。
+        pid が 1 の記録も、読めない記録である。その記録では、stop が、止める指示を送らないことも確かめる。
         ちょうど STATE_BYTES バイトの記録は、読める記録である（STATE_BYTES バイトより長いときだけ、読めない）。
         表にない項目を足した記録と、capture_filter と duration が null の記録と、時差に秒のある時刻の記録も、読める記録である。
         """
@@ -3749,6 +3764,7 @@ class CaptureFailureTest(CaptureBase):
         フォルダを置いて作る（設計書の 9.1。権限では作らない）。どの場合も、同じプロセスの中で動かす（os.getpid() が同じ）。
         初めに、止まった記録（result は null、stop_sent は false、pid は眠るだけのプロセス）と、空のログと、
         記録の file の名前の、パケットのブロックが2つの pcapng を置く。
+        Linux の (3) では、眠るだけのプロセスが、本物の SIGINT で終わる。次の (4) の前に、動かし直して、記録を置き直す。
         """
         sleeper = self.sleeper()
         cases = ["(1) status", "(2) stop"] + (["(3) 止める指示を送る stop"] if IS_LINUX else []) + ["(4) start"]
