@@ -51,6 +51,7 @@ M20 より前の節は、次の環境で確かめた。M20 は、GitHub の CI �
 | M29 | dumpcap（Windows）：ソースと文書を読んで分かったこと | 2026-12-13 | ソースを読んだ（1〜10。4.2.14、4.4.20、4.6.10、5.0.0）。CI の計測：dumpcap 4.6.10、Windows Server 24H2（`windows-latest`、Npcap なし）と、dumpcap 4.2.2、`ubuntu-24.04`（実行 49097701889。Linux は、実行 49104410516 でも） |
 | M30 | リグレッションのテストのための実測（0.2.0 の写しとの比べ方） | 2026-12-13 | tshark 4.2.2、Ubuntu 24.04.5。root と `unshare -U`。Python 3.13.18、uv 0.11.32 |
 | M32 | AI を動かす試験（Claude Code。0.3.0） | 2026-12-13 | Claude Code 2.1.346、tshark と dumpcap 4.2.2、Ubuntu 24.04.5。試験1〜5は `unshare -U`、試験6〜11は root |
+| M33 | 0.3.0 の PR のレビューを受けた直しのための実測（初めの実装の CI の結果、dumpcap が長さを数え始める時刻、リンクの見分け、ロックのファイル） | 2026-12-14 | CI：`windows-latest` と `ubuntu-24.04`（コミット `51bcacf`）。手元：dumpcap 4.2.2、Ubuntu 24.04.5、root、Python 3.13.18、ext4 |
 
 ## コマンドの書き方
 
@@ -2763,6 +2764,72 @@ claude -p "<依頼文>" --output-format stream-json --verbose --permission-promp
 - 試験7では、2回とも、口のほかに、取る条件と長さを決めるかも尋ねた（どちらも、決めなくてよいと添えた）。
 - ループバックのほかの通信（tcp 17。http と tls を含む）が、2回とも入った。上の試験8と同じである。
 
+## M33 0.3.0 の PR のレビューを受けた直しのための実測
+
+2026-12-14 に確かめた。0.3.0 の PR のレビューで見つかったことを、設計書で直すために、確かめたことである。設計書の 3.10、4.6、4.7、9.6 が、ここを指している。
+
+手元の確かめ（2〜4）は、Ubuntu 24.04.5、root、dumpcap 4.2.2、Python 3.13.18 で、ext4 のフォルダで動かした。Windows では、どれも動かしていない（計測の計画）。
+
+### 1. 0.3.0 の初めの実装の、CI の結果
+
+コミット `51bcacf` の CI（GitHub Actions の実行 49160009075）の記録を読んだ。
+
+- 2つのジョブ（Windows、Linux）とも、成功だった。失敗した手順は、なかった。
+- Windows のジョブ：「スキルのテスト」は、`Ran 116 tests in 288.449s` で `OK`。文書のテストは、`Ran 6 tests` で `OK`。
+- Linux のジョブ：「スキルのテスト」は、`Ran 116 tests in 281.502s` で `OK`。「ループバックで取るテスト」の手順は、`Ran 3 tests in 2.630s` で `OK`。root で動かす Lua のテストは、`Ran 1 test` で `OK`。文書のテストは、`Ran 6 tests` で `OK`。
+- どちらのジョブの記録にも、`skipped=` の文字は、なかった（飛ばされたテストは、0 個）。
+- Windows では、`LoopbackCaptureTest` の3つのテストが、どれも `ok` で、0.2〜0.3 秒ほどで終わっていた。CI の Windows のマシンには、Npcap がない。`start` が F20 を返したところで、テストが、飛ばさずに、合格として終わったものである。記録だけを読むと、Windows でも、ループバックの口から取れたように見える。設計書の 9.1 と 9.4 で、F20 を確かめてから、理由を書いて飛ばす形に直した。
+- 計測の計画の表の「Windows だけで確かめる、2回目のレビューで足したテストの部分」は、この 116 個の中のテストにある。テストは、通った。
+- 同じ日に、コミット `845a00e`、`4affefb`、`4178bdd` の CI も、成功で終わっていることを見た（中身は、読んでいない）。コミット `302914e` の CI は、失敗で終わっていた（中身は、読んでいない）。
+
+### 2. dumpcap が、長さを数え始める時刻
+
+止まった理由（長さで止まったか）を決めるときの、取り始めた時刻と、余裕を決めるために測った（設計書の 4.6、4.7）。
+
+- 測り方：`dumpcap -i lo -f 'udp port 50077' -a duration:2 -a filesize:100000 -q -w <ファイル>` を、スクリプトと同じ形（標準エラー出力は、ログのファイル。`start_new_session=True`）で動かした。動かす直前の時刻（`time.time()`）、50 ミリ秒ごとにログを読んで `File: ` を見つけた時刻、dumpcap が終わった後のログの更新時刻（`st_mtime`）を比べた。
+- 通信を流さない回と、`File:` を見た後に、10 ミリ秒ごとに UDP（`127.0.0.1` の 50077 番）を流す回を、5回ずつ、2組動かした（合わせて 20 回）。取ったのは、ループバックの口の、この番号の通信だけである。
+
+| 比べたもの | 通信を流さない回（10 回） | 通信を流した回（10 回） |
+| --- | --- | --- |
+| `File:` の行が書かれた時刻（そのときのログの更新時刻）−動かした時刻 | 0.008〜0.044 秒 | 0.008〜0.044 秒 |
+| `File:` の行を見つけた時刻−動かした時刻 | 0.051〜0.052 秒 | 0.051〜0.052 秒 |
+| 終わった後のログの更新時刻−（動かした時刻＋2 秒） | ＋0.022〜＋0.041 秒 | ＋0.250〜＋0.254 秒 |
+| 終わった後のログの更新時刻−（`File:` の行を見つけた時刻＋2 秒） | −0.010〜−0.029 秒 | ＋0.199〜＋0.203 秒 |
+
+- 初めの2行は、通信を流す前のことである。だから、20 回の全体の値を、両方の列に書いた。
+- 長さで止まったときのログの更新時刻は、20 回とも、動かした時刻に長さを足した時刻より、後だった（0.022〜0.254 秒後）。
+- `File:` の行を見つけた時刻から数えると、通信を流さない回は、10 回とも、長さを足した時刻より、前だった（0.010〜0.029 秒前）。dumpcap は、スクリプトが `File:` の行を見るより前から、長さを数えている。
+- 通信を流した回は、流さない回より、0.2 秒ほど遅く終わった（M28 の 3 と同じ向きである）。
+- 2組目の 10 回では、ログの更新時刻の、秒より細かい部分（`st_mtime_ns % 1000000000`）は、どれも 0 でなかった（ext4）。
+- 終わった後、dumpcap のプロセスは、残っていなかった（`pgrep -a dumpcap` は空）。
+
+### 3. `wireshark-captures` が、リンクかどうかの見分け
+
+設計書の 3.10 の見分け方（`os.path.islink`。あれば `os.path.isjunction`。`os.path.lexists` が真で、`os.path.realpath` でたどった場所が、作業フォルダの中の `wireshark-captures` と違う）を、小さな Python で動かした。
+
+| 作業フォルダの `wireshark-captures` | 見分けの結果 |
+| --- | --- |
+| ない | リンクでない |
+| ふつうのフォルダ | リンクでない |
+| ふつうのファイル | リンクでない |
+| ほかのフォルダへのシンボリックリンク | リンク |
+| 先のないシンボリックリンク（`os.path.exists` は偽、`os.path.lexists` は真） | リンク |
+| ふつうのフォルダ。作業フォルダには、作業フォルダへのシンボリックリンクを通って、`os.chdir` で入った | リンクでない（`os.getcwd()` は、たどった後の、本当の場所を返した） |
+
+- この Python（3.13.18）には、`os.path.isjunction` があった。Linux では、いつも偽を返す。
+- Windows のジャンクションでは、動かしていない（計測の計画）。
+
+### 4. ロックのファイルと、ファイルの更新時刻
+
+- ロック：8つのプロセスが、同じ瞬間（同じ時刻まで待ってから）に、同じ名前のファイルを、`os.open(場所, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)` で作る。20 回繰り返した。どの回も、作れたのは、ちょうど1つのプロセスで、ほかの7つは、`FileExistsError` になった。
+- 更新時刻：`os.utime(場所, ns=(値, 値))` で、ちょうどの秒（秒より細かい部分が 0）を置くと、`os.stat(場所).st_mtime_ns % 1000000000` は 0 だった。0.75 秒の部分を付けた値を置くと、750000000 だった（ext4）。テストは、この形で、ログの更新時刻を決められる（設計書の 9.4 の `test_reason_margin_follows_the_timestamp`）。
+- Windows（NTFS）では、動かしていない（計測の計画）。
+
+### 確かめていないこと
+
+- 0.3.0 の PR のレビューで決めた直し（リンクの確かめ、ロック、記録を書く順、動いている dumpcap の見分け、止まった理由の余裕、Windows で残ったプロセスの片づけ）は、まだ実装していない。実装した後の、テストと CI の結果は、ここに足す。
+- Windows では、2〜4 のどれも、動かしていない。
+
 ## まだ確かめていないこと（計測の計画）
 
 次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 16章「まだ確かめていないこと」が指す「計測の計画」は、この節である。確かめたら、この文書に節を足す。
@@ -2791,7 +2858,7 @@ CI の最初の実行（M20）で確かめたことは、この表から外し�
 | Windows で、Npcap を入れたときの、取る口の一覧（`\Device\NPF_{…}` の名前と、「イーサネット」などの説明）。利用者が、口を見分けられるか。日本語の Windows で、文字が化けないか（仕様書の 16章）。CI の Windows のマシンには、Npcap を入れられない（M29） | 0.3.0 を出す前。利用者の Windows の PC で、手で | `interfaces` を動かし、結果を、この文書に足す |
 | Windows で、取る権限がないとき（Npcap を、管理者だけに許す設定）の、dumpcap の文と終了コード（仕様書の 16章）。Linux では、確かめた（M28） | 上と同じ機会に | その設定にして、`start` を動かす |
 | Windows で、Npcap があり、一覧を取った後に口がなくなったときの、dumpcap の文 | 上と同じ機会に | 口を止めてから、`start` を動かす。一覧にない名前は、dumpcap を動かす前に断る（F22） |
-| Windows で、ループバックの口（`\Device\NPF_Loopback`）で、自分で送った通信を取れるか（REQ-920）。止める直前に届いたパケットが落ちないか（Linux では、最後の 250 ミリ秒ほどが落ちた。M28。待つ時間 0.5 秒で足りるか） | 上と同じ機会に | `LoopbackCaptureTest` を、手で動かす。CI の Windows では、Npcap がないので、F20 になることだけを確かめる（設計書の 9.6） |
+| Windows で、ループバックの口（`\Device\NPF_Loopback`）で、自分で送った通信を取れるか（REQ-920）。止める直前に届いたパケットが落ちないか（Linux では、最後の 250 ミリ秒ほどが落ちた。M28。待つ時間 0.5 秒で足りるか） | 上と同じ機会に | `LoopbackCaptureTest` を、手で動かす（Npcap があれば、3つとも、飛ばされずに動く）。CI の Windows では、Npcap がないので、F20 を確かめた後で、飛ばされる（設計書の 9.1、9.6）。下の「Npcap を入れた Windows で、キャプチャを取る操作を、手で確かめる」の行と、一緒に行う |
 | 2つの CLI（Claude Code と GitHub Copilot CLI）の、Windows と Linux で、取り始めた後に dumpcap が残るか（コマンドの終わり、返事の終わり、次のコマンド、CLI を閉じたとき）。後から止められるか（仕様書の 16章）。Claude Code のクラウドの Linux では、1つの返事の中で、コマンドをまたいで残り、止められた（M28） | 0.3.0 を出す前。利用者の PC で、手で | 「取り始めて」→ 別の質問 →「止めて」、「10秒取って」、「取り始めて」→ CLI を閉じる → 開き直して「止めて」を動かし、`Get-Process dumpcap` か `pgrep -a dumpcap` で確かめる |
 | 長さを伝えて頼んだときに、AI が `status --wait`（1回 60 秒まで）を繰り返して待ち、止まったら概観を伝えるか。GitHub Copilot CLI が、1つのコマンドを 60 秒より前に止めないか | 上と同じ機会に | 「30秒取って」と頼み、その後は話しかけずに見る |
 | GitHub Copilot CLI で、コマンドを動かすフォルダが、AI の `cd` で変わるか（`start`、`stop`、`status` を、同じフォルダで動かせるか）。Claude Code と GitHub Copilot CLI で、取っている間に別のことを頼まれたとき、AI が `cd` を使わないか。使ったときに、`stop` の F26 から、`file` のフォルダに戻って止めるか（SKILL.md の「失敗したときにすること」の F26 の行。設計書の 7.1） | 上と同じ機会に | 取り始めた後に、別のフォルダのことを頼み、その後に「止めて」と頼む |
@@ -2800,10 +2867,13 @@ CI の最初の実行（M20）で確かめたことは、この表から外し�
 | Windows で、取る条件の誤り（REQ-914）を、dumpcap が断るか。パイプでは、取る条件は無視される（M28） | Npcap を入れた Windows の PC で、手で | `--capture-filter 'udp prt 53'` で `start` を動かす |
 | Windows で、口が多い PC（Hyper-V、VPN、WSL）の一覧が、8,000 文字に収まるか | 上と同じ機会に | `interfaces` の結果の大きさと `omitted` を見る |
 | Windows の Npcap で、`rpcap://` の名前が、一覧に出るか（出ると、ほかの機器の口を選べることになる）。Ubuntu の libpcap は、受け付けなかった（M28） | 上と同じ機会に | `interfaces` の結果に、`rpcap://` で始まる名前がないかを見る |
-| 作業フォルダが FAT32 や exFAT のときに、止まった理由の見分け（ログの更新時刻）がずれないか | 必要になったとき | USB メモリの上の作業フォルダで、`--duration 5` で取り、`reason` を見る |
-| Windows で、Npcap の本物の口から取ったときに、Ctrl+Break や `-a duration` の後で、dumpcap のプロセスが終わるか。パイプから取ったときは、書く側が開いている間、終わらなかった（M29 の CI の計測） | Npcap を入れた Windows の PC で、手で | ループバックの口で `start` し、`stop` と、`--duration 5` の後に、`Get-Process dumpcap` で見る。終わらなくても、結果は変わらない（設計書の 6章の「取っている」）。残ったプロセスをどうするかを、そのときに決める |
-| リグレッションのテストの、Windows でかかる時間（M30 の見込みは、Linux から推し量ったもの） | 0.3.0 の CI の最初の実行 | CI の「スキルのテスト」の時間を、0.2.0 のときと比べる |
-| 0.3.0 の CI の最初の実行（Linux の `setcap` とループバックのテスト、Windows の F20、パイプのテスト、リグレッションのテストの時間） | 0.3.0 のテストを書いた後 | CI の結果を、この文書に足す。リグレッションのテストで延びた時間を、M30 の見込みと比べる |
-| Windows だけで確かめる、2回目のレビューで足したテストの部分（設計書の 9.4）。止める指示を送る小さな Python の `-I` と `cwd`、その呼び出しの中で記録の `stop_sent` が `true` であること（`test_stop_returns_count_and_reason`）。止める権限で開けないときの F16（`test_only_our_own_dumpcap_is_stopped`）。名前の部分の大文字と小文字だけが違う記録の F25（`test_capture_in_progress_is_not_analysed`）。一時の記録の名前に置いたフォルダを、`os.remove` が消せず、記録を書けないこと（`test_record_that_cannot_be_rewritten`。Linux では確かめた。M31 の 6） | 0.3.0 の CI の最初の実行 | CI の Windows のジョブで、これらのテストが通るかを見る。通らなければ、設計とテストを、同じ変更の中で直す |
+| 作業フォルダが FAT32 や exFAT のときに、止まった理由の見分け（ログの更新時刻）がずれないか。設計は、ログの更新時刻に、秒より細かい部分がないときに、余裕を 0.5 秒から 2.5 秒に広げる（設計書の 4.7）。FAT32 の更新時刻が、秒より細かい部分のない値で読めるかも、確かめていない | 必要になったとき | USB メモリの上の作業フォルダで、`--duration 5` で取り、`reason` が `duration` であることと、ログの `st_mtime_ns % 1000000000` を見る |
+| Windows で、Npcap の本物の口から取ったときに、Ctrl+Break や `-a duration` の後で、dumpcap のプロセスが終わるか。パイプから取ったときは、書く側が開いている間、終わらなかった（M29 の CI の計測）。設計は、Windows の `stop` が、キャプチャが止まった後も残っている dumpcap を、5 秒（`STOP_WAIT`）待ってから、確かめたハンドルで終わらせる形にした（設計書の 4.7 の「残ったプロセスの片づけ」）。`status` は、終わらせない。本物の口で、dumpcap が自分で終わるなら、`stop` は、待たずに返る | 下の「Npcap を入れた Windows で、キャプチャを取る操作を、手で確かめる」の行と一緒に | その行の (5) と (7) と (8) で、`tasklist /FI "IMAGENAME eq dumpcap.exe"` を見る。`stop` の後に、dumpcap.exe が残っていないこと。`status --wait` で止まるのを待った直後に、残っているかどうか（残っていれば、次の `stop` で消えること）。`stop` にかかった秒数も、記録する（5 秒より長ければ、`stop` が終わらせた見込みである） |
+| リグレッションのテストで延びた、CI の時間（M30 の見込みは、Linux から推し量ったもの）。0.3.0 の初めの実装の CI では、「スキルのテスト」は、Windows が 288 秒、Linux が 282 秒だった（M33）。0.2.0 のときの時間とは、まだ比べていない | 必要になったとき | CI の「スキルのテスト」の時間を、0.2.0 のときと比べる |
+| 0.3.0 の PR のレビューで決めた直し（設計書の 3.10、4.6、4.7、9.1、9.4）の、CI の結果。初めの実装の CI（コミット `51bcacf`）は、2つのジョブとも通った（M33） | 直しを実装した後の、CI の最初の実行 | CI の2つのジョブの結果を、M33 に足す。Windows のジョブでは、`LoopbackCaptureTest` の3つが、F20 を確かめた後で飛ばされること（`skipped=3` と、飛ばした理由）を見る。Linux のジョブでは、飛ばされたテストがないことを見る。通らないテストがあれば、設計とテストを、同じ変更の中で直す |
+| 0.3.0 の PR のレビューで決めた直しのうち、Windows だけで動く部分（設計書の 9.4）。ジャンクションの `wireshark-captures` を、`start`、`stop`、`status` が F29 で断ること（`test_linked_capture_folder_is_refused`。`cmd /c mklink /J` で作る）。`stop` が、キャプチャが止まった後も残っている dumpcap を、確かめたハンドルで終わらせること（`test_stop_leaves_no_dumpcap_behind`、`test_status_while_capturing`）。ロックのファイル（`test_two_starts_at_once`）。渡すキャプチャの名前の、大文字と小文字だけが違うときの F25（`test_capture_in_progress_is_not_analysed`）。NTFS で、`os.utime` の `ns` に置いた値が、そのまま読めること（`test_reason_margin_follows_the_timestamp`）。どれも、Linux の手元では、動かせない | 直しを実装した後の、CI の最初の実行 | CI の Windows のジョブで、これらのテストが通るかを見る。通らなければ、設計とテストを、同じ変更の中で直す |
+| Npcap を入れた Windows で、キャプチャを取る操作を、手で確かめる。Windows で、Npcap の口から取ることは、まだ、どこでも試していない（CI の Windows には、Npcap がない。README にも、そう書く。設計書の 7.5、12章の26番） | 0.3.0 を出す前。Wireshark と Npcap を入れた Windows の PC で、手で。2つの CLI（Claude Code、GitHub Copilot CLI）のそれぞれで、1回ずつ | 空の作業フォルダで CLI を起動し、CLI のシェルから、SKILL.md の形のコマンド（`uv run --no-project --no-config "<このスキルのフォルダ>/scripts/wireshark_analysis.py" <操作> [引数...]`）を、次の順に、1つずつ動かす。下では、先頭の `uv run … wireshark_analysis.py` を略す。(1) `interfaces`。成功で、`name` が `\Device\NPF_Loopback` の口（`loopback` が `true`）があること。(2) `start --interface '\Device\NPF_Loopback' --capture-filter 'udp port 50077'`。成功で、`file` と `stop_at` があること。(3) 別の PowerShell から、`127.0.0.1` の UDP の 50077 番に、20 ミリ秒おきに 20 個送る。(4) `status`。`capturing` が `true` であること。(5) 最後に送ってから 1 秒待って、`stop`。成功で、`reason` が `stop`、`packets` が 20、`cut` が `false` であること。`stop` にかかった秒数を見る。すぐに `tasklist /FI "IMAGENAME eq dumpcap.exe"` を動かし、dumpcap.exe が残っていないこと。(6) `start --interface '\Device\NPF_Loopback' --capture-filter 'udp port 50077' --duration 5`。(7) `status --wait` を、`capturing` が `false` になるまで繰り返す。`reason` が `duration` であること。すぐに `tasklist /FI "IMAGENAME eq dumpcap.exe"` を動かし、dumpcap.exe が残っているかどうかを見る（`status` は、終わらせない）。(8) `stop`。`message` が「キャプチャは、もう止まっています。」で始まること。もう一度 `tasklist` を動かし、dumpcap.exe が残っていないこと。(9) (2) の `file` に `overview`。成功で、`packets` が 20 であること。結果（OS、Wireshark と Npcap の版、それぞれの JSON、`tasklist` の出力、`stop` にかかった秒数）を、この文書に、節として足す。合わないところがあれば、設計とテストを直す。確かめたら、README の「まだ試していません」の文を直す |
+| Python 3.12 より前（`os.path.isjunction` がない）の Windows で、ジャンクションの `wireshark-captures` を、たどった場所の比べ（設計書の 3.10 のリンクの確かめの 3）で見つけられるか | 確かめる予定はない | CI の Python は、最新の安定版である。問題が見つかったら、確かめる |
+| Windows だけで確かめる、2回目のレビューで足したテストの部分（設計書の 9.4）。止める指示を送る小さな Python の `-I` と `cwd`、その呼び出しの中で記録の `stop_sent` が `true` であること（`test_stop_returns_count_and_reason`）。止める権限で開けないときの F16（`test_only_our_own_dumpcap_is_stopped`）。名前の部分の大文字と小文字だけが違う記録の F25（`test_capture_in_progress_is_not_analysed`）。一時の記録の名前に置いたフォルダを、`os.remove` が消せず、記録を書けないこと（`test_record_that_cannot_be_rewritten`。Linux では確かめた。M31 の 6） | 0.3.0 の CI の最初の実行 | CI の Windows のジョブで、これらのテストが通るかを見る。通らなければ、設計とテストを、同じ変更の中で直す。0.3.0 の初めの実装の CI（コミット `51bcacf`）では、これらのテストを含む、Windows の 116 個が、どれも通った（M33 の 1）。大文字と小文字の確かめは、PR のレビューの直しで、渡す側の名前を変える形になる（設計書の 9.4）。直しの後の CI で、もう一度見る（上の行） |
 | 取っている間に、口がプロミスキャスモードになるか。止めた後（SIGINT、SIGKILL、`TerminateProcess` の後）に、元に戻るか（設計書の 4.6、12章の32番） | 0.3.0 を出す前。Linux は、取る権限のある PC で。Windows は、Npcap を入れた PC で、手で | Linux では、`start` の前、取っている間、`stop` の後（強制的に止めたときも）に、`ip -d link show <口>` の `promiscuity` の数を見る。Windows では、同じときに、PowerShell の `Get-NetAdapter -Name <口>` の結果の `PromiscuousMode` を見る |
 | SKILL.md を変えた後の、AI を動かす試験（0.2.0 からある5つと、キャプチャを取る6つ。設計書の 9.7）の、GitHub Copilot CLI と、Npcap を入れた Windows での実行。Linux の、dumpcap に取る権限を付けた、root でないユーザーでの試験6〜11も、動かしていない。Claude Code（Linux。試験6〜11は root）では、0.3.0 の文面で、1回ずつ動かした（M32。11 のうち 10 が合格）。合わなかった試験8は、SKILL.md を直した後に、試験7と一緒に2回動かし直し、2回とも、2つとも合格した（M32 の終わり）。直した後の文面では、ほかの9つは、動かし直していない | 0.3.0 を出す前。利用者の PC で、手で | GitHub Copilot CLI では、上の行のとおりに動かす。Windows では、Npcap を入れた PC で、試験1〜11を動かす |
