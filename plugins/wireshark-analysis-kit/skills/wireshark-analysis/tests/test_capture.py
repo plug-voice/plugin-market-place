@@ -1366,12 +1366,15 @@ class CaptureBase(unittest.TestCase):
 
         def stop():
             if process.poll() is None:  # まだ片付けていないので、番号は、使い回されていない
-                children = children_of(process.pid)  # スクリプトが動かした sleep
+                # 先に、スクリプトを止めておく（SIGSTOP）。子（sleep）を探した後で、新しい子を動かさないようにするためである
                 with contextlib.suppress(ProcessLookupError):
-                    REAL_KILL(process.pid, signal.SIGKILL)
-                for child in children:
+                    REAL_KILL(process.pid, signal.SIGSTOP)
+                deadline = time.monotonic() + 1
+                while (proc_stat(process.pid) or ("", "Z"))[1] not in ("T", "Z") and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                for pid in children_of(process.pid) + [process.pid]:  # スクリプトが動かした sleep と、スクリプト
                     with contextlib.suppress(ProcessLookupError):
-                        REAL_KILL(child, signal.SIGKILL)
+                        REAL_KILL(pid, signal.SIGKILL)
             process.wait(timeout=5)
 
         self.addCleanup(stop)
@@ -2115,9 +2118,14 @@ class TakeCaptureTest(CaptureBase):
             wrapper = self.wrapper_script(body % {"python": shlex.quote(sys.executable), "fake": shlex.quote(fake)})
 
             def clean():  # 引数の並びに、包みか偽物の場所があるプロセス（このテストが動かしたもの）だけを止める
-                for pid in processes_with_argument(wrapper, fake):
-                    with contextlib.suppress(ProcessLookupError, PermissionError):
-                        REAL_KILL(pid, signal.SIGKILL)
+                for attempt in range(50):  # 止める間に、包みが、子を動かしたときのために、見つからなくなるまで見る（長くて 1 秒）
+                    found = processes_with_argument(wrapper, fake)
+                    if not found:
+                        break
+                    for pid in found:
+                        with contextlib.suppress(ProcessLookupError, PermissionError):
+                            REAL_KILL(pid, signal.SIGKILL)
+                    time.sleep(0.02)
 
             self.addCleanup(clean)  # stop_processes（覚えた呼び出しの片付け）より、先に動く
             spy = PopenSpy(self, allow=lambda call: call.args[0] == wrapper)
