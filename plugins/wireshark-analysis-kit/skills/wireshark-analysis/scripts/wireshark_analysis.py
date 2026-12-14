@@ -1204,8 +1204,13 @@ def process_identity(pid):
 
 
 def valid_pid(pid):
-    """記録のプロセスの番号が、プロセスの番号として使える整数かを返す。"""
-    return isinstance(pid, int) and not isinstance(pid, bool) and 0 < pid < 2 ** 32
+    """記録のプロセスの番号が、記録の pid として使える整数（2 以上で、2 ** 32 より小さい）かを返す（設計書の 3.10）。
+
+    0 と 1 は、合わない。Linux の stop は、止める指示を、os.killpg(記録の pid, …) で送る。os.killpg(1, …) は、
+    番号 1 のプロセスグループではなく、そのユーザーがシグナルを送れる、どのプロセスにも送る、という意味になる。
+    start が動かす dumpcap は、start の子なので、番号 1 のプロセスにはならない。start は、1 を書かない。
+    """
+    return isinstance(pid, int) and not isinstance(pid, bool) and 2 <= pid < 2 ** 32
 
 
 def capture_is_running(state):
@@ -1224,7 +1229,7 @@ def capture_is_running(state):
         return False
     pid, identity = state.get("pid"), state.get("identity")
     if not valid_pid(pid) or not isinstance(identity, int) or isinstance(identity, bool):
-        return False  # 番号や見分ける値が整数でないときは、合わないとする。誤りにはしない
+        return False  # 番号が記録の pid の形（2 以上）でないときや、見分ける値が整数でないときは、合わないとする。誤りにはしない
     if platform == "linux":
         found = linux_process(pid)
         # Z は、終わって、親に片付けられるのを待っている状態である。os.kill(pid, 0) は、この状態でも成功するので使わない
@@ -1752,6 +1757,21 @@ def wait_while(still, seconds):
     return False
 
 
+def group_is_alive(group):
+    """Linux で、番号が group のプロセスグループに、動いているプロセスが残っているかを返す（設計書の 4.7）。
+
+    /proc の中の、名前が数字だけの項目を、1つずつ見る。プロセスグループの番号（stat の 5 番目の値）が group と同じで、
+    状態が Z でないプロセスが、1つでもあれば、残っているとする。状態が Z のプロセスは、もう終わっていて、
+    何も書かないので、数えない。読めない項目（見ている間に終わったプロセスなど）は、飛ばす。
+    """
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            found = linux_process(name)
+            if found is not None and found[3] == group and found[0] != b"Z":
+                return True
+    return False
+
+
 def stop_on_linux(folder, state):
     """Linux で、記録の dumpcap を止める。止める指示（SIGINT）を2回まで送り、止まらなければ、強制的に止める（SIGKILL）。
 
@@ -1760,10 +1780,18 @@ def stop_on_linux(folder, state):
     だから、記録の pid は、そのまま、プロセスグループの番号で、そのグループにいるのは、start が動かしたものと、その子だけである。
     見つけた dumpcap が、本物の dumpcap を子として動かす包みでも、子の dumpcap に、同じ指示が届く。
     os.killpg は、呼ぶたびに、os から引く（テストが、差し替えて、送る順を見る）。もう終わっていたとき
-    （ProcessLookupError）は、止まったとする。ほかの誤り（送る権限がない、など）は、受け止めない（F16 になる）。
+    （ProcessLookupError）は、止まったとする。そのグループに、プロセスが1つもないので、グループが終わるのも、待たない。
+    ほかの誤り（送る権限がない、など）は、受け止めない（F16 になる）。
+    指示を送る前の確かめは、「取っている」だけで見る。指示を送った後は、「取っている」でなくなっても、
+    プロセスグループに、動いているプロセスが残っている間は、止まったとしない。包みが、止める指示で、子の dumpcap より
+    先に終わることがあるからである。子が、最後の数の行を書き終わる前に、ログを読まないようにする。
+    待つ時間が過ぎても、止まっていなければ、次の指示を、同じグループに送る（「取っている」でなくなっていても、送る）。
     """
     def running():
         return capturing(state, folder)
+
+    def unfinished():
+        return running() or group_is_alive(state["pid"])
     if not running():
         return
     time.sleep(STOP_GRACE)  # 直前に届いたパケットを、失わないために待つ
@@ -1775,9 +1803,9 @@ def stop_on_linux(folder, state):
             os.killpg(state["pid"], sign)  # 直前に「取っている」を確かめた dumpcap の、プロセスグループにだけ送る
         except ProcessLookupError:
             return  # もう終わっていた。止まったとする
-        if not wait_while(running, STOP_WAIT):
+        if not wait_while(unfinished, STOP_WAIT):
             return
-    raise RuntimeError(f"dumpcap (pid {state['pid']}) is still running after SIGKILL")  # F16
+    raise RuntimeError(f"dumpcap (pid {state['pid']}) or its process group is still running after SIGKILL")  # F16
 
 
 def send_ctrl_break(pid):
@@ -1803,7 +1831,7 @@ def open_dumpcap(kernel, state):
     プロセスの番号が使い回されないので、確かめたプロセスは、開いたプロセスと同じである。
     開けなかったとき（OpenProcess が NULL を返した）は、(None, 誤りの番号) である。誤りの番号は、ほかの関数を呼ぶ前に読む。
     確かめが合わないとき（記録の dumpcap でない、もう終わっている）は、ハンドルを閉じて、(None, None) を返す。
-    pid が、プロセスの番号として使える整数でなければ、開かずに、(None, None) を返す。
+    pid が、記録の pid として使える整数（valid_pid）でなければ、開かずに、(None, None) を返す。
     """
     pid = state["pid"]
     if not valid_pid(pid):
