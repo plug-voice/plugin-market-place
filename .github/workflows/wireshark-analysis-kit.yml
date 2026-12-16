@@ -46,14 +46,21 @@ jobs:
       - name: tshark を入れる（Linux）
         if: runner.os == 'Linux'
         run: sudo apt-get update --quiet && sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet tshark
+      # Ubuntu のパッケージは、何も尋ねずに入れると、dumpcap に取る権限を付けない。付けないと、ループバックで取るテストが
+      # 飛ばされる。これは CI のマシンの準備である。スクリプトは、権限を変えない（設計書の 9.6、実測の記録の M28、M29）
+      - name: dumpcap に取る権限を付ける（Linux）
+        if: runner.os == 'Linux'
+        run: sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap
       - name: tshark を入れる（Windows）
         if: runner.os == 'Windows'
         run: choco install wireshark --yes --no-progress
       # 入れ損ねたまま進まないように、先に確かめる。版も、ここで記録に残る
       - name: tshark を使えることを確かめる
         run: python skills/wireshark-analysis/scripts/wireshark_analysis.py check
-      # テストの結果を読むときに要る版を、記録に残す（tshark と、その中の Lua。Python、uv、シェル）。合否には関わらない。
-      # Windows では、ユーザーが管理者の権限を持つかと、PATH に tshark があるかも、記録に残す（実測の記録の M23）
+      # テストの結果を読むときに要る版を、記録に残す（tshark と、その中の Lua。Python、uv、シェル。dumpcap と、取る口の一覧）。
+      # 合否には関わらない。Windows では、ユーザーが管理者の権限を持つかと、PATH に tshark があるかも、記録に残す
+      # （実測の記録の M23）。Npcap のフォルダがあるかも、記録に残す。Npcap がないと、dumpcap -D は終了コード 2 で終わる（M29）。
+      # その終了コードは、文にして記録に残し、手順は 0 で終える（いつも失敗に見える手順にしない。設計書の 9.6）
       - name: 版を記録に残す（Linux）
         if: runner.os == 'Linux'
         continue-on-error: true
@@ -62,6 +69,8 @@ jobs:
           python --version
           uv --version
           bash --version
+          dumpcap --version
+          dumpcap -D
       - name: 版を記録に残す（Windows）
         if: runner.os == 'Windows'
         continue-on-error: true
@@ -76,9 +85,26 @@ jobs:
           "Administrator: " + $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
           $found = Get-Command tshark -ErrorAction SilentlyContinue
           "tshark on PATH: " + $(if ($found) { $found.Source } else { "(not found)" })
+          "Npcap folder: " + (Test-Path "$env:SystemRoot\System32\Npcap")
+          & "$env:ProgramFiles\Wireshark\dumpcap.exe" --version
+          & "$env:ProgramFiles\Wireshark\dumpcap.exe" -D
+          "dumpcap -D exit code: $LASTEXITCODE"
+          exit 0
       - name: スキルのテスト
         working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
         run: python -m unittest discover -s tests -v
+      # ループバックで取るテストは、取る権限がないと飛ばされる。権限を付け損ねたまま、合格に見えないように、
+      # このクラスだけを、もう一度動かす。出力に skipped があれば、失敗にする（設計書の 9.6）
+      - name: ループバックで取るテスト（Linux）
+        if: ${{ runner.os == 'Linux' && !cancelled() }}
+        working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
+        run: |
+          set -o pipefail
+          python -B -m unittest -v tests.test_capture.LoopbackCaptureTest 2>&1 | tee "$RUNNER_TEMP/loopback-capture-test.log"
+          if grep -q skipped "$RUNNER_TEMP/loopback-capture-test.log"; then
+            echo "ループバックで取るテストが、飛ばされました。dumpcap に取る権限があるかを確かめてください。"
+            exit 1
+          fi
       # tshark は、Linux の root では、Lua ディセクタを読み込まない。スクリプトがそれを断ることは、root で動かしたときだけ、
       # 何も差し替えずに確かめられる。上の手順は root でないので、このテスト1つだけを、root でも動かす
       - name: root で Lua ディセクタを断ることのテスト（Linux）

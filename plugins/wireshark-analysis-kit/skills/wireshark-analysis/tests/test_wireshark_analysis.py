@@ -545,7 +545,10 @@ class CommonTest(unittest.TestCase):
                 found.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 found.add(node.module)
-        allowed = {"argparse", "json", "os", "re", "shutil", "subprocess", "sys", "traceback"}
+        # 0.3.0 で、ctypes、datetime、signal、time を足した（設計書の 3.1）。
+        # import に書いた名前そのものと比べる。ctypes.wintypes のような書き方は、この並びにないので、断る
+        allowed = {"argparse", "ctypes", "datetime", "json", "os", "re", "shutil", "signal", "subprocess", "sys", "time",
+                   "traceback"}
         self.assertEqual(found - allowed, set())
 
     def test_copied_skill_runs_with_uv_and_creates_nothing(self):
@@ -975,6 +978,14 @@ class ListTest(unittest.TestCase):
         self.assertEqual(result["rows"][3][5], 72)
         for row in result["rows"]:
             self.assertTrue(row[5] and row[6], row)
+        # _ws.col. で始まる名前は、_ws.col.Info のほかも、足さない（設計書の 4.3。_ws.col.Source は source の、
+        # _ws.col.Protocol は protocol の列と同じ列を指す。足すと、決まった列の値が空になる。M4）
+        result = success(run("list", NORMAL, "--columns", "_ws.col.Source", "_ws.col.Protocol", "--limit", "3"))
+        self.assertEqual(result["columns"], ["number", "time", "source", "destination", "protocol", "length", "info"])
+        self.assertEqual(len(result["rows"]), 3)
+        for row in result["rows"]:
+            self.assertEqual(len(row), 7, row)
+            self.assertTrue(row[2] and row[4], row)  # source と protocol は、空でない
         failure("F10", run("list", NORMAL, "--columns", "tcp.stream,tcp.len"))
 
     def test_list_counts_come_before_rows(self):

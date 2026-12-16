@@ -110,11 +110,13 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(missing, [], f"設計書の「{TRACE}」の章にない要件があります")
 
     def test_every_requirement_has_a_test(self):
-        """REQ-804：仕様書の5章〜11章のどの要件の番号も、test_ で始まる Python のファイルのどれかにある。"""
+        """REQ-804：仕様書の5章〜11章と13章のどの要件の番号も、test_ で始まる Python のファイルのどれかにある。"""
         tests = "".join(self.read(path) for path in sorted(ROOT.rglob("test_*.py")))
-        # 仕様書の5章〜11章の要件は、番号が 011 から 699 までのものである（11章の要件は、6xx）
+        # 仕様書の5章〜11章の要件は、番号が 011 から 699 までのものである（11章の要件は、6xx）。
+        # 13章の要件は、番号が 901 から 999 までのものである（0.3.0 で足した）。
+        # 12章の要件（7xx と 8xx）は、REQ-804 が求めていないので、見ない
         missing = [number for number in self.requirements()
-                   if 11 <= int(number[4:]) <= 699 and number not in tests]
+                   if (11 <= int(number[4:]) <= 699 or 901 <= int(number[4:]) <= 999) and number not in tests]
         self.assertEqual(missing, [], "番号がどのテストのファイルにもない要件があります")
 
     def test_manifests(self):
