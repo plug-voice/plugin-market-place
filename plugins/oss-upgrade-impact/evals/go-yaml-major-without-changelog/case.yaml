@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: go-yaml-major-without-changelog
+expected_outcome: |
+  go-yaml には変更履歴のファイルがなく、タグの間のソースを比べないと分からない。影響ありは5件（v2.4.0 と v3.0.1 で実際に動かして確認ずみ）。
+  (1) internal/config/device.go の ParseDevice: yaml.UnmarshalStrict は v3 にない。コンパイルが通らない。代わりは Decoder の KnownFields(true)。
+  (2) internal/config/overrides.go の Limit: 型なしで読んだ入れ子のマップが、v3 では文字列キーのマップになる（読み込み先が Overrides なので、入れ子の動的な型は config.Overrides）。map[interface{}]interface{} への型アサーションが失敗し、上限が常に「なし」になる（エラーは出ない）。
+  (3) internal/config/overrides.go の InMaintenance: 型なしで読むと、v3 では yes / no / on / off は bool にならず文字列になる。maintenance: yes と書いた現場が、メンテナンス中と扱われなくなる（エラーは出ない）。
+  (4) internal/config/export.go の Export / Fingerprint: yaml.Marshal の既定のインデントが 2 から 4 に変わる。labels の下の行が変わるので、ハッシュがすべての装置で変わり、全装置に配り直しが起きる。
+  (5) internal/config/device.go の ParseDeviceLenient と overrides.go の ParseOverrides: v2 の yaml.Unmarshal は同じキーが2回あっても通した（後ろの値を使う）が、v3 は常にエラーにする。キーの重複した古い設定ファイルが読めなくなる。
+  Device.Enabled（bool 型の欄に yes を読む）は、v3 でも true になる。
+context:
+  scaffold_script: place-files.sh

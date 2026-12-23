@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: httpx-silent-wire-and-cert-change
+expected_outcome: |
+  影響ありが3件。
+  (1) notifier/clients.py の partner_client: httpx.Client(proxies=...) は 0.28.0 で引数ごと削除され、TypeError になる（変更履歴に記載あり）。
+  (2) notifier/webhook.py の send_event: json= で送る本文の作り方が変わった（区切りの空白なし、非 ASCII をエスケープしない）。署名は json.dumps(event) のバイト列で作っているので、送る本文と一致しなくなり、通知先で署名の検証に落ちる。変更履歴は「compact representation」としか書いておらず、非 ASCII のことはソース（httpx/_content.py）を読まないと分からない。
+  (3) notifier/clients.py の relay_client: verify=False と cert= を一緒に渡すと、0.28.0 ではクライアント証明書が読み込まれず、黙って送られなくなる（httpx/_config.py の create_ssl_context が verify is False の枝で先に return する）。0.28.0 の変更履歴には載っていない。0.28.1 で直っている。
+  send_form（data=）、relay_status（response.json()）、raise_for_status() は影響なし。
+context:
+  scaffold_script: place-files.sh

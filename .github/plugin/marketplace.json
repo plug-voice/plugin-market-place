@@ -60,6 +60,12 @@
       "description": "VNC サーバーの機能を持つ HMI（三菱電機の GOT2000、GOT3000 など）を、AI が VNC で操作するプラグイン。試験手順書による HMI の試験と報告づくり、自然な言葉での HMI の操作に使える",
       "version": "0.1.0",
       "source": "./plugins/hmi-vnc-kit"
+    },
+    {
+      "name": "oss-upgrade-impact",
+      "description": "採用している OSS の版を上げる前に、既存のコードのどこが影響を受けるかを、AI が調べるプラグイン。GitHub の公開リポジトリから2つの版のソースを取り、リリースノートだけでなくソースの差分を読んで、コードの使い方と突き合わせて報告する",
+      "version": "0.1.0",
+      "source": "./plugins/oss-upgrade-impact"
     }
   ]
 }

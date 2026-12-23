@@ -1,0 +1,4 @@
+site: tokyo-2
+maintenance: yes
+limits:
+  cpu: 80

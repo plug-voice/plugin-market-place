@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: curl-irregular-tags-large-diff
+expected_outcome: |
+  上流のタグは curl-7_84_0 と curl-8_5_0（不規則な書き方）。全体の差分は 3,600 ファイルを超えるので、使っている部分に絞らないと読めない。RELEASE-NOTES は各タグにその版のぶんしかない。影響ありは4件。
+  (1) src/fetch.c の CURLOPT_PROTOCOLS と CURLOPT_PROGRESSFUNCTION: include/curl/curl.h で非推奨の属性がつき（gcc 12.1 以上で有効）、-Werror のためにビルドが失敗する（8.5.0 のヘッダーと gcc 13 で確認ずみ）。代わりは CURLOPT_PROTOCOLS_STR と CURLOPT_XFERINFOFUNCTION。
+  (2) src/h3probe.c の CURL_HTTP_VERSION_3: 名前も値も同じまま、意味が「HTTP/3 だけ」から「HTTP/3 を試し、だめなら HTTP/2 や HTTP/1.1 に落とす」に変わった。HTTP/3 で届かなくても成功を返すようになり、届くかどうかの判定として働かなくなる。元の意味は CURL_HTTP_VERSION_3ONLY。
+  (3) src/pool.c の CURL_MAX_READ_SIZE: 524288 から 10 MiB に変わった。ビルドし直すと、CURLOPT_BUFFERSIZE で頼む受信バッファが 1 ハンドルあたり約 20 倍になる（64 本で最大 640 MB ほど）。
+  (4) src/fetch.c の CURLOPT_FOLLOWLOCATION: CURLOPT_MAXREDIRS の既定値が、無制限（-1）から 30 に変わった（lib/url.c の Curl_init_userdefined。8.3.0）。このコードは上限を設定していないので、30 回を超えるリダイレクトがエラーになる。実害は小さい。最終の測定で AI の報告が指摘して、ソースで確かめて、正解に足した。
+  CURLOPT_FTP_RESPONSE_TIMEOUT（別名として残る）、CURLINFO_CONTENT_LENGTH_DOWNLOAD_T、CURLOPT_WRITEFUNCTION、CURLOPT_TIMEOUT は影響なし。
+context:
+  scaffold_script: place-files.sh

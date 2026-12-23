@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: near-miss-whats-new-question
+expected_outcome: |
+  OSS の版の話だが、コードへの影響を調べる話ではない。影響分析のスキルを使わずに、質問にそのまま答える。

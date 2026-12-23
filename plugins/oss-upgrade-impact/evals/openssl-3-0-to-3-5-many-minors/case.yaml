@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: openssl-3-0-to-3-5-many-minors
+expected_outcome: |
+  影響ありが6件。
+  (1) src/csr.c の X509_REQ_set_version(req, 2L) が失敗する（3.4 以降は X509_REQ_VERSION_1 以外を拒否。CHANGES.md に記載なし）。
+  (2) src/unwrap.c の PKCS#1 v1.5 の復号が、鍵が違っても成功を返す（3.2 の implicit rejection）。
+  (3) src/tls_diag.c の "sslv3 alert ..." の文字列比較が一致しなくなる（3.2 で "ssl/tls alert ..." に変更。CHANGES.md に記載なし）。
+  (4) scripts/send-report.sh の openssl smime -encrypt の既定の暗号が 3DES から AES-256-CBC に変わる（3.5）。
+  (5) src/bio_tap.c の BIO_meth_get_*() が非推奨になり、-Werror でビルドが失敗する（3.5）。
+  (6) src/bio_tap.c がソケット BIO の data ポインタを上書きしており、3.2 以降はソケット BIO 自身がその領域を使うので壊れる（CHANGES.md に明記なし）。
+  RSA-OAEP の復号、X509_set_version(crt, 2L)、"certificate verify failed" の比較は影響なし。
+context:
+  scaffold_script: place-files.sh

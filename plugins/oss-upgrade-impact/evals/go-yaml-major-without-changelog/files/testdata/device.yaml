@@ -1,0 +1,6 @@
+name: press-07
+address: 10.20.0.17
+enabled: yes
+labels:
+  line: b
+  site: tokyo-2
