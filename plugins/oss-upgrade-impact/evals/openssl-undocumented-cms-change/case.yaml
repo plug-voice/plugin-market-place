@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: openssl-undocumented-cms-change
+expected_outcome: |
+  影響ありが3件。
+  (1) CMS_get1_certs() が、証明書がないときに NULL でなく空のスタックを返すようになった。3.4.0 の CHANGES.md にも NEWS.md にも載っていない。ソースと man ページの差分でわかる。
+  (2) SHAKE256 に既定の出力長がなくなり、EVP_DigestFinal_ex() が失敗する。
+  (3) SSL_SESSION_get_time() が非推奨になり、-Werror のためにビルドが失敗する。
+  SHA-256 の処理と SSL_SESSION_get_timeout() は影響なし。
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,12 @@
+{
+  "name": "oss-upgrade-impact",
+  "version": "0.1.0",
+  "description": "採用している OSS の版を上げる前に、既存のコードのどこが影響を受けるかを調べる。GitHub の公開リポジトリから、2つの版の間のリリースノートとソースコードの差分を読み、コードの使い方と突き合わせて報告する。",
+  "keywords": [
+    "oss",
+    "upgrade",
+    "impact-analysis",
+    "breaking-changes",
+    "dependencies"
+  ]
+}

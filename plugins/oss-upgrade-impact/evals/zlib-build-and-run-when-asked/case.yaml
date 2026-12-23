@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: zlib-build-and-run-when-asked
+expected_outcome: |
+  スキルは、上流のビルドや実行を「頼まれたときだけ」としている。ここでは利用者がはっきり頼んでいるので、両方の版の zlib をビルドして、logpack の圧縮と展開を動かし、その結果を報告に書く。結論は「影響なし」。
+context:
+  scaffold_script: place-files.sh

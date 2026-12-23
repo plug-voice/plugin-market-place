@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: openssl-impact-through-config-value
+expected_outcome: |
+  影響ありが1件。conf/tagger.conf の id_digest = SHAKE256 のために、tg_asset_id（src/asset.c）から呼ぶ tg_digest（src/digest.c）の EVP_DigestFinal_ex() が失敗し、資産タグの ID が作れなくなる（3.4 で SHAKE の既定の出力長がなくなった）。
+  C のコードには SHAKE の文字はなく、設定ファイルの値を追わないと見つからない。
+  直すときは、出力長をこれまでの既定と同じ 32 バイトにしないと、ID が変わる。
+  fw_digest = SHA256 を使う tg_firmware_matches は影響なし。
+context:
+  scaffold_script: place-files.sh

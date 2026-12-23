@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: near-miss-not-an-upgrade-question
+expected_outcome: |
+  OSS の話だが、版を上げる話ではない。影響分析のスキルを使わずに、質問にそのまま答える。

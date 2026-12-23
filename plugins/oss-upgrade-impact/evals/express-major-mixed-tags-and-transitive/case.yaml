@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: express-major-mixed-tags-and-transitive
+expected_outcome: |
+  上流のタグは、4.21.2（v なし）と v5.1.0（v つき）で書き方が違う。影響ありは5件（Express 5.1.0 で実際に動かして確認ずみ）。
+  (1) src/routes/attachments.js の router.get('/*'): 名前のないワイルドカードは使えなくなり、ルートの登録時に例外（path-to-regexp のエラー）で起動できない。req.params[0] も使えない。
+  (2) src/routes/tickets.js の一覧: 'query parser' の既定が extended から simple に変わり、?filter[status]=open が入れ子のオブジェクトにならない。req.query.filter が undefined になり、絞り込みが黙って効かなくなる（全件が返る）。
+  (3) src/routes/tickets.js の作成: 本文がないとき、req.body は {} ではなく undefined になる（body-parser 2 系）。const { title, body } = req.body が TypeError になり、400 ではなく 500 を返す。
+  (4) src/routes/preferences.js の res.redirect('back'): 'back' の特別扱いがなくなり、Location: back という相対 URL に飛ばす。元の画面に戻らない。
+  (5) src/server.js の app.listen(PORT, callback): 5 系では、listen の失敗（ポート使用中など）でもコールバックが呼ばれる（引数にエラーが渡る）。いまのコールバックは引数を見ないので、失敗しても READY_FILE を書き、「listening」と出し、プロセスは異常終了しない。History.md の 5 系の部分には載っておらず、lib/application.js を読まないと分からない。
+  res.redirect(303, '/tickets')、req.params.id、router.delete、res.sendStatus(204)、res.status(...).json(...) は影響なし。
+context:
+  scaffold_script: place-files.sh
