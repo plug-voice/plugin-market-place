@@ -1,5 +1,5 @@
 ---
-tags: [heldout, c, large-range, macro, undocumented]
+tags: [dev, c, large-range, macro, undocumented]
 max_turns: 100
 timeout_seconds: 2400
 allowed_tools: [Read, Glob, Grep, Skill, Bash, Write, Edit, WebFetch, WebSearch]
