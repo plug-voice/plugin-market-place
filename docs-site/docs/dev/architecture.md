@@ -20,7 +20,7 @@ flowchart LR
 | --- | --- | --- |
 | MCP サーバー `coverity-connect` | `mcp-servers/coverity-connect/` | Coverity Connect との通信（接続確認、警告の検索、経路の取得、登録の4ツール） |
 | スキル `coverity-setup` | `skills/coverity-setup/` | 設定ファイルの作成と検証（`setup.py`） |
-| スキル `coverity-triage` | `skills/coverity-triage/` | CID 1件の処置方法（`SKILL.md`、`references/`）と、全体の進行管理（`triage.py`） |
+| スキル `coverity-triage` | `skills/coverity-triage/` | CID の処置の始め方と結果の形（`SKILL.md`）と、全体の進行管理（`triage.py`） |
 | スキル `coverity-apply` | `skills/coverity-apply/` | 一覧の作成と、OK の後の取り込み（`apply.py`） |
 | スキル `coverity-gui` | `skills/coverity-gui/` | ローカルの Web 画面（`gui.py`、`static/`） |
 | エージェント | `com.github.copilot/agents/` | `triage-worker`（2段階目の処置と3段階目の個別処置）、`triage-orchestrator`（3段階目の進行）、`triage-reviewer`（検証）、`triage-integrator`（統合） |

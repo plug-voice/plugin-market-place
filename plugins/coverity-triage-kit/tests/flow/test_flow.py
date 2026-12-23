@@ -174,14 +174,6 @@ class Flow:
         # 「次を処置して」 after the last CID and its OK: a new list, without what was taken in or registered
         new = me.ready(request)
         self.assertEqual((new["run_dir"] != run.as_posix(), self.listed(new["run_dir"])), (True, CIDS[3:]))
-        # the keys that carried this chat are named in the sections of the two skill texts that a model reads there
-        seen = {key for agent in (me, later) for reply in agent.replies for key in reply}
-        for skill, section, keys in (("triage", "1.", ["take"]), ("triage", "6.", ["patch", "after_ok", "to_change", "call", "if_not_called"]),
-                                     ("apply", "1.", ["after_ok", "to_change"]), ("apply", "2.", ["after_ok", "to_change"]),
-                                     ("apply", "3.", ["call", "if_not_called"])):
-            text = (plugin / "skills" / f"coverity-{skill}" / "SKILL.md").read_text(encoding="utf-8")
-            text = text.split(f"\n## {section}")[1].split("\n## ")[0]
-            self.assertEqual([key for key in keys if f"`{key}`" not in text or key not in seen], [], (skill, section))
 
     def test_stage_2_one_agent_processes_every_warning_to_the_end(self):
         """docs/guide/2-agent.md, with only this agent installed: no other agent, no screen."""

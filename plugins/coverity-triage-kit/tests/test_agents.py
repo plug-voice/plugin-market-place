@@ -1,14 +1,13 @@
 """The four agent definitions, in both forms, against the contract and the real triage.py.
 
-No model. An agent text is followed word for word by a small model, so a user loses a run when a text
-names a reply field or a command the script does not give, lets a loop go on after an error, or lets a
-shell change what a reviewer records. The scripted agent of tests/flow calls the real MCP server. That the
-files exist is in test_structure.py, the wording rules are in test_docs.py.
+No model. What a text of an agent says is measured by the EVAL (tests/eval), with a real model: a sentence is
+added to a text when a run fails without it, so this suite pins no wording. It checks what a text cannot be
+wrong about without a model: the frontmatter, that both forms have one body, the hook, and that every reply
+field a body names is one the real scripts give. The scripted agent of tests/flow calls the real MCP server.
 
     python3 tests/run.py --only agents
 """
 
-import ast
 import json
 import os
 import re
@@ -53,26 +52,10 @@ AGENTS = {
         {"tools": ["read", "search", "execute"], "model": ["gpt-6-luna", "claude-haiku-5.5"], "user-invocable": False},
         ("haiku", "Read, Grep, Glob, Bash", False)),
 }
-REQUESTS = [  # contracts 7.2: exactly these three texts
-    "Coverity の警告を処置してください。次のコマンドで CID を受け取り、スキル coverity-triage の手順で処置して保存します。"
-    "保存の応答の next のコマンドを続けて実行し、done が true の応答で終了します。質問はしません。\n"
-    "<next のコマンド>\n終了したら、処置した CID と、保存できなかった CID を1行で報告してください。",
-    "処置済みの CID から、同じ原因のものを統合してください。候補（merge_candidates）と統合のコマンド（merge_command）は、"
-    "次のコマンドで取得します。どのコマンドも、1回の呼び出しで、その1行だけを実行します。\n<状態のコマンド>\n"
-    "終了したら、統合した CID、作り直しにした CID、統合しなかった候補とその理由を報告してください。",
-    "次の CID の結果を検証してください。\nCID: <cids>\n修正前のコード: <work_dir>\n"
-    "CID ごとのファイル: <run_dir>/cid/<CID>/result.json、fix.patch、issue.json、state.json\n"
-    "検証の結果は、CID ごとに次のコマンドで記録します。CID 1件につき1回の呼び出しで、この1行だけを実行します。\n<review のコマンド>\n"
-    "終了したら、CID ごとに結果（合格・要確認・差し戻し）を1行ずつ報告してください。",
-]
 # Words in backticks that are not a field of a reply of triage.py or apply.py: commands, values, and the field
 # of a reply this test does not make (log: a job that still runs or failed).
 WORDS = {*MCP, *"start next save finish status review merge plan apply log".split(),
          *"true false null pass flag rework unverified".split()}
-# What every body says where it runs a command: alone, as it stands. A CLI allows a command by its form, and
-# nobody answers a prompt of a sub-agent: a line in a loop, behind a variable or a pipe is refused, and what
-# it should record is lost (seen with 18 warnings: no merge, six results without a review).
-ALONE = "シェルの変数、for や while、`;` や `&&`、パイプ、cd、リダイレクトは使いません"
 
 
 def read(name: str, copilot: bool) -> tuple[dict, str]:
@@ -107,20 +90,6 @@ class Texts(unittest.TestCase):
                 self.assertEqual((dev["name"], dev["description"], dev["model"], dev["tools"]),
                                  (name, description, model, ", ".join([tools, *both])))
 
-    def test_a_body_names_a_choice_with_the_word_of_the_table(self):
-        """What the person reads in the table is what the agent says. The third choice marks the CID as Pending in
-        Coverity, so its word is 保留にする."""
-        table = ast.literal_eval(re.search(r"^CHOICE = (\{.*\})$", APPLY.read_text(encoding="utf-8"), re.M)[1])
-        self.assertEqual(table["none"], "保留にする")
-        for name in AGENTS:
-            named = re.findall(r"一覧で「([^」]+)」（", read(name, True)[1])
-            self.assertLessEqual(set(named), set(table.values()), name)
-        self.assertEqual(re.findall(r"一覧で「([^」]+)」（未検証のため）", read("triage-worker", True)[1]), [table["none"]])
-
-    def test_the_orchestrator_sends_the_three_request_texts_of_the_contract(self):
-        body = read("triage-orchestrator", True)[1].split("## 依頼文")[1]
-        self.assertEqual(re.findall(r"```text\n(.*?)\n```", body, re.S), REQUESTS)
-
     def test_the_hook_lets_only_the_three_agents_through(self):
         hook = read("triage-orchestrator", True)[0]["hooks"]["PreToolUse"][0]
         self.assertEqual((hook["matcher"], sorted(set(hook) & {"bash", "powershell"})), ("Agent", ["bash", "powershell"]))
@@ -142,37 +111,6 @@ class Texts(unittest.TestCase):
                 answer = json.loads(done.stdout) if done.stdout.strip() else {}
                 want = {} if agent in TEAM else {"permissionDecision": "deny", "permissionDecisionReason": DENY}
                 self.assertEqual((done.returncode, answer), (0, want), (shell[0], agent))
-
-    def test_an_error_ends_a_loop_and_a_shell_does_not_change_a_point(self):
-        """What the bodies say where a word-for-word reader would go wrong (see Replies for the replies)."""
-        for name in ("triage-worker", "triage-orchestrator"):
-            body = read(name, True)[1]
-            again = [line for line in body.splitlines() if "`start` のコマンドの間" in line]
-            self.assertTrue(again and all("`ok` が `true` で" in line for line in again),
-                            f"{name}: start is repeated only while ok is true")
-            self.assertIn("`ok` が `false` で `problems` がないとき、または MCP のツールがエラーを返したとき", body)
-        self.assertIn("保存が拒否されたとき（`ok` が `false` で `problems` があるとき）", read("triage-worker", True)[1])
-        for name in ("triage-reviewer", "triage-integrator"):  # inside "…" a shell expands ` and $
-            self.assertIn('`"`、`` ` ``、`$` を含まない1文', read(name, True)[1], name)
-
-    def test_the_step_that_runs_a_command_says_that_it_is_run_alone_and_as_it_stands(self):
-        """In the step, with the reason, not only in the rules at the end: (agent, how the step begins, per what one call)."""
-        for name, step, each in (("triage-reviewer", "5. 結果を記録します。", "CID 1件につき1回の呼び出しで"),
-                                 ("triage-integrator", "4. 同じ原因の CID を統合します。", "統合する組1つにつき1回の呼び出しで"),
-                                 ("triage-orchestrator", "コマンドは、応答からコピーして、", "1回の呼び出しで1行だけ"),
-                                 ("triage-worker", "コマンドは、応答の `next`", "1回の呼び出しで1行だけ")):
-            body = read(name, True)[1]
-            said = [line for line in body.splitlines() if line.strip().startswith(step)]
-            self.assertEqual(len(said), 1, name)
-            for part in (each, "パスも省略せずにそのまま実行します", ALONE, "形を変えたコマンドは実行が許可されず"):
-                self.assertIn(part, said[0], name)
-            self.assertLess(body.index(ALONE), body.index("## 守ること"), name)
-        for name in ("triage-reviewer", "triage-integrator"):  # nobody answers a prompt there: the line is run again as given
-            self.assertIn("許可されなかったときは、この形に直して、もう一度実行します", read(name, True)[1], name)
-        own = next(line for line in read("triage-orchestrator", True)[1].splitlines() if line.startswith("5. **検証**"))
-        self.assertIn("1行を、CID 1件につき1回の呼び出しでそのまま実行し（変数や for でまとめません）", own)  # its own records
-        for name in ("triage-worker", "triage-orchestrator"):  # the write call that was not made: the sentence of the reply
-            self.assertIn("呼び出しが許可されなかったとき、またはエラーになったときは、報告の最後に、`if_not_called` の文を、文字を変えずに書きます", read(name, True)[1])
 
 
 class Replies:
@@ -236,7 +174,6 @@ class Replies:
         merge = status["merge_command"]  # a whole line: the integrator fills in the CIDs and the point, and adds nothing
         rework = f'--rework --point "{flowlib.POINT}"'
         self.assertTrue(merge.endswith(f" --leader <CID> --members <CID,CID> [{rework}]"), merge)
-        self.assertIn(f"`{flowlib.POINT}` を、その内容に書き換えます", read("triage-integrator", True)[1])
         group = status["merge_candidates"][0]["cids"]
         point = "src/reader.c:58 同じ変換が3行にある"
         merged = self.run_line(merge.replace("<CID,CID>", ",".join(map(str, group[1:]))).replace("<CID>", str(group[0]))
@@ -250,7 +187,7 @@ class Replies:
         template = status["next"][0]
         self.assertTrue(template.endswith(' --cid <CID> --outcome <pass|flag|rework> [--cap <high|medium|low>] '
                                           '[--point "<ファイル:行 指摘>"]'), template)
-        example = re.search(r"差し戻し（(.*?)）\n", read("triage-reviewer", True)[1]).group(1)  # the body's own example
+        example = "src/reader.c:42 fclose を呼び出さずに return している"
         for batch in status["review_batches"]:
             self.assertTrue(Path(batch["work_dir"]).is_dir())
             for cid in batch["cids"]:
@@ -289,7 +226,7 @@ class Replies:
         self.assertIn(" review --run ", reply["next"][0], "then the review line, which the worker does not run")
 
     def test_a_start_that_keeps_failing_has_the_start_line_under_next(self):
-        """So the bodies repeat start only while ok is true: ok false without problems ends the agent."""
+        """A start that fails says so (ok false, an error, a log) and names the line to run again."""
         config = self.repo / ".coverity-triage" / "config.yaml"
         if self.kind == "git":  # the work copies cannot be made
             config.write_bytes(config.read_bytes() + b"base_branch: nosuch\n")

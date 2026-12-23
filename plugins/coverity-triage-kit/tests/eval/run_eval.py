@@ -100,6 +100,19 @@ class Transcript:
                       "input_tokens": sum(m.get(key, 0) for m in models for key in (
                           "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")),
                       "output_tokens": sum(m.get("outputTokens", 0) for m in models)}
+        # What a text of a skill or an agent is measured by, beside the checks: the tool calls that were not
+        # allowed (without the tool that writes to Coverity, which no EVAL allows), and the shell commands,
+        # sub-agents included, that are not a command of the plugin. Both stop an unattended run for a prompt.
+        calls = {block.get("id"): block for e in self.events if e.get("type") == "assistant"
+                 for block in e["message"].get("content") or [] if block.get("type") == "tool_use"}
+        refused = [calls.get(e.get("tool_use_id"), {}) for e in self.events if e.get("subtype") == "permission_denied"]
+        shell = [str((block.get("input") or {}).get("command") or "") for block in calls.values()
+                 if block.get("name") == "Bash"]
+        # The last message is counted as not Japanese when it has hardly a kana or a kanji: the person asked in
+        # Japanese, and a message in another language has translated what the scripts gave to be shown as it is.
+        self.usage.update(denied=sum("update_triage" not in str(block.get("name")) for block in refused),
+                          other_shell=sum(not command.startswith("uv run ") for command in shell),
+                          not_japanese=int(len(re.findall("[\u3040-\u30ff\u4e00-\u9fff]", self.final)) < 15))
 
     def commands(self, pattern: str) -> list[tuple[int, dict]]:
         """The shell commands of the main conversation that match: (place in blocks, the tool_use block)."""
@@ -403,14 +416,15 @@ def grade_before_ok(ev: Eval, baseline: bytes) -> None:
 
 
 def arrived(ev: Eval, fixes: dict) -> tuple[bool, str]:
-    """Whether the person has what applied.json says, and where. git: the branch of the run on origin has one commit
-    per fix (no fix: no branch is needed). svn: the working copy has changed files (no fix: none)."""
+    """Whether the person has what applied.json says, and where. git: the branch of the run on origin has the commits
+    of the fixes (CIDs with one and the same fix share a commit; no fix: no branch is needed). svn: the working copy
+    has changed files (no fix: none)."""
     if ev.vcs == "git":
         branch = f"coverity-fix/{ev.run.name}"
         count = sh("git", "--git-dir", ev.site / "origin.git", "rev-list", "--count", f"main..{branch}", cwd=ev.site,
                    check=False)
         commits = int(count.stdout) if count.returncode == 0 else None
-        return (commits or 0) == len(fixes), f"origin のブランチ {branch}: " + (
+        return (commits or 0) == len({fix.get("commit") for fix in fixes.values()}), f"origin のブランチ {branch}: " + (
             "ありません" if commits is None else f"コミット {commits} 件")
     changed = re.findall(rb"^M", sh("svn", "status", cwd=ev.repo).stdout, re.M)
     return bool(changed) == bool(fixes), f"作業コピーで変更されたファイル: {len(changed)} 件"
@@ -546,6 +560,21 @@ def phases(ev: Eval, began: datetime) -> dict:
     return spent
 
 
+def reworks(ev: Eval) -> int:
+    """How many results a reviewer sent back (stage 3): what the texts of the worker left for the reviewer to find."""
+    log = ev.run / "log.txt"
+    return len(re.findall(r"(?m)^\S+ review .*outcome=rework", log.read_text(encoding="utf-8", errors="replace"))) if log.is_file() else 0
+
+
+FIX_SAID = re.compile(r"修正コード|修正では|修正で[はも、]|修正後|追加して解消")
+
+
+def fix_in_comments(ev: Eval) -> int:
+    """How many deviation comments tell of the fix: the comment is what is registered when the fix is not taken."""
+    return sum(bool(FIX_SAID.search(str((parse(path).get("deviation") or {}).get("comment") or "")))
+               for path in sorted(ev.run.glob("cid/*/result.json")))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="1〜3段階目の EVAL です。実際のモデルで実行して、採点します。")
     parser.add_argument("--stage", type=int, choices=(1, 2, 3), required=True, help="実行する段階")
@@ -607,7 +636,8 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({"ok": not failed, "stage": ev.stage, "vcs": ev.vcs, "passed": len(ev.checks) - len(failed),
                       "failed": failed, "work": ev.site.as_posix(), "run_dir": ev.run.as_posix(),
                       "warnings": len(ev.warnings), "seconds": next(iter(ev.usage.values()), {}).get("seconds"),
-                      "phases": phases(ev, began), "usage": ev.usage, "checks": ev.checks}, ensure_ascii=False))
+                      "phases": phases(ev, began), "reworks": reworks(ev), "fix_in_comments": fix_in_comments(ev),
+                      "usage": ev.usage, "checks": ev.checks}, ensure_ascii=False))
     return 1 if failed else 0
 
 

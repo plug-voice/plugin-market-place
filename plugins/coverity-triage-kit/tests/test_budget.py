@@ -9,12 +9,15 @@ import unittest
 from test_structure import PLUGIN, files, frontmatter, mcp_tools, settings_keys
 
 # In the order of the table of the specification. A cap changes there and here together.
-CAPS = {"出荷するコード（行）": 5500, "テスト（行）": 6000, "利用者向けの文書（字）": 15000, "ファイル": 160,
+CAPS = {"出荷するコード（行）": 5500, "テスト（行）": 6000, "利用者向けの文書（字）": 15000,
+        "スキルとエージェントの文（字）": 12000, "ファイル": 160,
         "利用者が使うコマンド": 6, "設定キー": 13, "MCP のツール": 4}
 CODE = re.compile(r"(skills/[^/]+/scripts|mcp-servers/[^/]+/src)/.*\.(py|js|html|css)$")
 # What tests/run.py runs: the tests of the components and tests/, without the EVAL that needs a model.
 TESTS = re.compile(r"((skills|mcp-servers)/[^/]+/tests|tests(?!/eval/))/.*\.(py|js)$")
 DOCUMENTS = re.compile(r"(README|docs/guide/[^/]+)\.md$")
+# What a model reads: the charter keeps it to what an EVAL has shown to be needed (docs/constitution.md, 9).
+TEXTS = re.compile(r"(skills/[^/]+/SKILL\.md|com\.github\.copilot/agents/[^/]+\.agent\.md)$")
 
 
 def read(name: str) -> str:
@@ -39,6 +42,7 @@ class Budget(unittest.TestCase):
             sum(len(read(name).splitlines()) for name in names if CODE.match(name)),
             sum(len(read(name).splitlines()) for name in names if TESTS.match(name)),
             sum(len(read(name)) for name in names if DOCUMENTS.match(name)),
+            sum(len(read(name)) for name in names if TEXTS.match(name)),
             len(names), len(commands), len(settings_keys()), len(mcp_tools())), strict=True))
         over = [name for name, cap in CAPS.items() if now[name] > cap]
         self.assertEqual(over, [], "現在の値 / 上限: " + "、".join(

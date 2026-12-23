@@ -563,10 +563,6 @@ class Flow:
         refused = self.run_triage("finish", "--run", run)
         self.assertEqual((refused["ok"], refused["unreviewed"]), (False, [ONE, TWO]))
         self.assertEqual(refused["error"], "検証されていない CID が 2 件あります")
-        skill = (support.SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
-        chat = skill.split("\n## 6.")[1]
-        self.assertTrue("`pending`" in chat and "`unreviewed`" in chat, "in a chat both refusals lead on to the list")
-        self.assertNotIn("だけは、終了せず", skill, "and no sentence says that another case is the only one that goes on")
         self.assertFalse((run / "summary.md").exists())
         self.assertEqual(self.start("--slots", 1, "--review")["run_dir"], run.as_posix(), "not reviewed: continued")
         self.run_triage("review", "--run", run, "--cid", ONE, "--outcome", "pass")
