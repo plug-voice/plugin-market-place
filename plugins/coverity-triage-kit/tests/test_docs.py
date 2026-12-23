@@ -79,10 +79,10 @@ class Docs(unittest.TestCase):
                 unknown += [f"{name}: {start}{word}" for word in sorted(named - known)]
         self.assertEqual(unknown, [])
 
-    def test_the_readme_has_the_credential_blocks_that_setup_prints(self):
-        blocks = {shell: re.search(rf"```{shell}\n(.*?)\n```", read("README.md"), re.S).group(1)
-                  for shell in ("powershell", "bash")}
-        self.assertEqual(blocks, setup_init()[1].get("credentials"))
+    def test_the_readme_has_the_credential_block_that_setup_prints(self):
+        """The README shows PowerShell only. On Linux, setup prints the bash block itself."""
+        block = re.search(r"```powershell\n(.*?)\n```", read("README.md"), re.S).group(1)
+        self.assertEqual(block, setup_init()[1].get("credentials")["powershell"])
 
 
 if __name__ == "__main__":
